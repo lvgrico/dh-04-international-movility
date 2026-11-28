@@ -25,7 +25,8 @@ docker compose up -d db          # or your own PostgreSQL 16 with superuser post
 cp .env.example .env             # example values only, no real secrets
 export $(grep -v '^#' .env | xargs)
 createdb -h localhost -U postgres imams_test   # only for tests; with docker: docker compose exec db createdb -U postgres imams_test
-npm run db:reset                 # schema, role imams_app, synthetic seed
+npm run db:reset                 # schema, role imams_app, synthetic seed (deletes all data)
+npm run db:upgrade               # instead: upgrade an Evaluation 3 database in place, keeping its data
 
 npm start                        # API on http://localhost:3000 (ENABLE_SIMULATORS=true exposes /sim/*)
 npm run worker                   # optional separate worker; it shares the simulator switches with the API

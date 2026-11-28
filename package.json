@@ -8,6 +8,7 @@
   "scripts": {
     "db:migrate": "tsx src/infrastructure/db/migrate.ts",
     "db:reset": "tsx src/infrastructure/db/migrate.ts --reset",
+    "db:upgrade": "tsx src/infrastructure/db/migrate.ts --upgrade",
     "start": "tsx src/main.ts",
     "worker": "tsx src/worker.ts",
     "demo": "tsx scripts/demo.ts",
