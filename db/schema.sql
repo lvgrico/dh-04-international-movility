@@ -148,6 +148,15 @@ CREATE TABLE outbox_event (
   created_at      timestamptz NOT NULL DEFAULT now()
 );
 
+-- ---- Simulator switches (SIMULATION ONLY; Evaluation 4, closes E3 limitation L-8)
+-- Shared by the API process and the standalone worker, so `POST /sim/sis` and `POST /sim/notifier`
+-- reach both. Holds no business data; a real SIS or notification gateway would not use it.
+CREATE TABLE sim_state (
+  key        text PRIMARY KEY CHECK (key IN ('sis_mode','notifier_failing')),
+  value      text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- ---- Least privilege for the runtime role
 GRANT USAGE ON SCHEMA public TO imams_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO imams_app;

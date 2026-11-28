@@ -1,8 +1,10 @@
-import { DependencyUnavailable } from '../../domain/errors';
+import { DependencyUnavailable, E } from '../../domain/errors';
 import type { AcademicRecordPort } from '../../domain/ports';
 import type { AcademicRecord } from '../../domain/types';
+import type { SimSwitchStore, SisMode } from './sim-state';
 
-export type SisMode = 'ok' | 'down' | 'malformed';
+export type { SisMode } from './sim-state';
+const SIS_MODES: SisMode[] = ['ok', 'down', 'malformed'];
 
 const FIXTURES: Record<string, { gpa: number; completedCredits: number; enrolled: boolean; programme: string }> = {
   'stu-0001': { gpa: 3.8, completedCredits: 96, enrolled: true, programme: 'ENG' },
@@ -11,21 +13,38 @@ const FIXTURES: Record<string, { gpa: number; completedCredits: number; enrolled
   'stu-0004': { gpa: 2.4, completedCredits: 80, enrolled: true, programme: 'ENG' },
 };
 
-/** Simulated SIS (constraint: integration may be simulated). Supports outage and malformed-payload modes. */
+/**
+ * Simulated SIS (constraint: integration may be simulated). Supports outage and malformed-payload modes.
+ * With a `store` (API and worker processes) the mode is read from the shared store on every call;
+ * without one (tests) it is the in-memory `mode` field.
+ */
 export class MockSis implements AcademicRecordPort {
   mode: SisMode = 'ok';
   delayMs = 0;
   calls = 0;
 
+  constructor(private readonly store?: SimSwitchStore) {}
+
+  async currentMode(): Promise<SisMode> {
+    return this.store ? ((await this.store.get('sis_mode', 'ok')) as SisMode) : this.mode;
+  }
+
+  async setMode(mode: SisMode): Promise<void> {
+    if (!SIS_MODES.includes(mode)) throw E.validation(`mode must be one of ${SIS_MODES.join(', ')}`);
+    this.mode = mode;
+    if (this.store) await this.store.set('sis_mode', mode);
+  }
+
   async getAcademicRecord(subject: string): Promise<AcademicRecord> {
     this.calls++;
+    const mode = await this.currentMode();
     if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
-    if (this.mode === 'down') throw new DependencyUnavailable('SIS unavailable');
+    if (mode === 'down') throw new DependencyUnavailable('SIS unavailable');
     const f = FIXTURES[subject];
     const raw: any = f
       ? { subject, ...f, recordVersion: 'SIS-SIM-0001', asOf: new Date().toISOString() }
       : null;
-    if (this.mode === 'malformed') return { ...raw, gpa: 'n/a' } as any;
+    if (mode === 'malformed') return { ...raw, gpa: 'n/a' } as any;
     return validate(subject, raw);
   }
 }

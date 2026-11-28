@@ -72,8 +72,17 @@ export function createApp({ deps, simulators }: AppOptions) {
   // ---- Simulators (only when explicitly enabled): outage, notifier failure, run the worker once.
   if (simulators) {
     const sim = express.Router();
-    sim.post('/sis', (req, res) => { simulators.sis.mode = req.body?.mode ?? 'ok'; res.json({ sisMode: simulators.sis.mode }); });
-    sim.post('/notifier', (req, res) => { simulators.notifier.failing = !!req.body?.failing; res.json({ notifierFailing: simulators.notifier.failing }); });
+    sim.get('/state', wrap(async (_req, res) => {
+      res.json({ sisMode: await simulators.sis.currentMode(), notifierFailing: await simulators.notifier.isFailing() });
+    }));
+    sim.post('/sis', wrap(async (req, res) => {
+      await simulators.sis.setMode(req.body?.mode ?? 'ok');
+      res.json({ sisMode: await simulators.sis.currentMode() });
+    }));
+    sim.post('/notifier', wrap(async (req, res) => {
+      await simulators.notifier.setFailing(!!req.body?.failing);
+      res.json({ notifierFailing: await simulators.notifier.isFailing() });
+    }));
     sim.post('/worker/run', wrap(async (_req, res) => {
       const eligibilityResolved = await retryPendingEligibility(deps, { force: true });
       const offersExpired = await expireOffers(deps);

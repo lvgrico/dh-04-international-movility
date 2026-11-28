@@ -25,3 +25,6 @@ INSERT INTO application_period(opportunity_id, period_no, opens_on, closes_on) V
  ('OPP-2027-03',1,current_date - 5,current_date + 30);
 INSERT INTO adviser_assignment(subject, opportunity_id) VALUES
  ('adv-01','OPP-2027-01'),('adv-01','OPP-2027-02'),('adv-01','OPP-2027-03');
+
+-- Simulator switches start healthy (simulation only).
+INSERT INTO sim_state(key, value) VALUES ('sis_mode','ok'), ('notifier_failing','false');
