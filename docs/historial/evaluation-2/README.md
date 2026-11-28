@@ -1,6 +1,6 @@
 # IMAMS — Evaluation 2: Architecture and Design Review
 
-[← Back to project README](../../README.md)
+[← Back to project README](../../../README.md)
 
 **Project:** International Mobility Application Management System (Horizon University)
 **Project:** DH-04 · **Team:** Laura González Rico, Jesús Marquez, Daniel Oliveros, Paulina Valencia · **Reviewed version:** `[VERSION / COMMIT]` · **Date:** `[DATE]`

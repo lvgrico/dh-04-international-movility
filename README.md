@@ -4,7 +4,7 @@
 
 IMAMS manages the **outbound international mobility** lifecycle: opportunities published with partner universities, student applications, automatic eligibility validation against the Student Information System, document and academic review, nomination within a quota, the partner's host decision, the student's acceptance, and pre-departure preparation — with a complete audit trail.
 
-> **Status:** design phase. See the table below for what is designed, implemented and verified. Nothing is claimed as executed without evidence.
+> **Status:** Evaluation 4 in progress. The code at the repository root is the Evaluation 3 increment (tag `evaluation-3`), relocated without changes. It is being evolved for change request **CR-04 — Destination Suspension and Emergency Mobility Replanning**. Nothing is claimed as executed without evidence.
 
 ## Team
 
@@ -15,57 +15,66 @@ IMAMS manages the **outbound international mobility** lifecycle: opportunities p
 | Daniel Oliveros | Security & QA (authorization, privacy, test plan) |
 | Paulina Valencia | Backend developer · Proof-of-concept owner |
 
-## Where is everything?
+## Run (from the repository root)
 
-| I want to… | Go to |
-|---|---|
-| Understand the product, scope and requirements (Evaluation 1) | [`docs/evaluation-1/`](docs/evaluation-1/) |
-| See what changed in the Evaluation 1 documents after Evaluation 2 | [`docs/evaluation-1/change-log.md`](docs/evaluation-1/change-log.md) |
-| Review the architecture and design (Evaluation 2) | [`docs/evaluation-2/`](docs/evaluation-2/) — start with its [`README.md`](docs/evaluation-2/README.md) |
-| Read the main design argument | [`docs/evaluation-2/architecture-and-design.md`](docs/evaluation-2/architecture-and-design.md) |
-| Check tests and the proof-of-concept plan | [`docs/evaluation-2/validation/test-plan.md`](docs/evaluation-2/validation/test-plan.md) |
-| See risks, backlog changes and the plan | [`docs/evaluation-2/project-status.md`](docs/evaluation-2/project-status.md) |
+Requirements: **Node.js ≥ 20** and **PostgreSQL 16** (or Docker).
+
+```bash
+npm install
+docker compose up -d db          # or your own PostgreSQL 16 with superuser postgres / password imams
+cp .env.example .env             # example values only, no real secrets
+export $(grep -v '^#' .env | xargs)
+createdb -h localhost -U postgres imams_test   # only for tests; with docker: docker compose exec db createdb -U postgres imams_test
+npm run db:reset                 # schema, role imams_app, synthetic seed
+
+npm start                        # API on http://localhost:3000
+npm run demo                     # second terminal: scripted walkthrough of the Evaluation 3 flow
+npm run typecheck
+npm test                         # QUOTA_TRIALS=100 ACCEPT_TRIALS=50 npm test for the evidence run
+```
+
+Synthetic users, seed data and endpoints: see [`docs/historial/evaluacion-3/README.md`](docs/historial/evaluacion-3/README.md).
 
 ## Repository structure
 
 ```text
 .
-├── README.md                          # this file: project overview and map
-├── docs/
-│   ├── evaluation-1/                  # vision, requirements and product definition (revision 1.1)
-│   │   ├── README.md
-│   │   ├── change-log.md              # what changed after Evaluation 2 and why
-│   │   ├── Product_Vision_and_Scope.docx
-│   │   ├── requirements-backlog-risks.xlsx
-│   │   └── stakeholders-clarifications-assumptions.xlsx
-│   └── evaluation-2/                  # Architecture and Design Review
-│       ├── README.md                  # evidence index and manifest
-│       ├── architecture-and-design.md # connected design argument (views, ADRs, interfaces, security)
-│       ├── project-status.md          # risks, backlog, plan, review preparation
-│       └── validation/
-│           └── test-plan.md           # tests and proof-of-concept proposal
-└── prototype/                         # add only when a proof of concept exists
+├── README.md
+├── package.json  package-lock.json  tsconfig.json  docker-compose.yml  .env.example
+├── src/          domain/  application/  infrastructure/  http/  main.ts  worker.ts
+├── tests/        node:test against real PostgreSQL and real HTTP
+├── scripts/      demo.ts
+├── db/           schema.sql (invariants live here)  seed.sql (synthetic)
+├── frontend/     static clickable prototype — hard-coded data, NOT connected to the API
+└── docs/
+    └── historial/                     # previous evaluations, kept as delivered
+        ├── evaluation-1/              # vision, requirements, backlog, risks, stakeholders (revision 1.1)
+        ├── evaluation-2/              # architecture and design review, test plan, project status
+        └── evaluacion-3/              # architecture update, traceability, limitations, evidence (tag evaluation-3)
 ```
+
+The Evaluation 4 documentation (`docs/cambio-e-impacto/`, `docs/arquitectura-y-adrs/`, `docs/diagramas-y-trazabilidad/`) and evidence (`evidence/`) will be added as the change is built.
 
 ## Status by evaluation
 
-| Evaluation | Content | Design | Implementation | Validation |
-|---|---|---|---|---|
-| 1 — Vision and requirements | Vision, requirements, backlog, risks, stakeholders, clarifications | Documented — revision 1.1 after Evaluation 2 | — | Items pending client validation: [`change-log.md`](docs/evaluation-1/change-log.md) |
-| 2 — Architecture and design | Quality scenarios, drivers, 11 ADRs, views, data and state model, interfaces, security, test plan | Documented (draft) | `[TEAM TO COMPLETE]` | Tests specified — **NOT EXECUTED** |
+| Evaluation | Content | Where | Status |
+|---|---|---|---|
+| 1 — Vision and requirements | Vision, requirements, backlog, risks, stakeholders, clarifications | [`docs/historial/evaluation-1/`](docs/historial/evaluation-1/) | Documented — revision 1.1 |
+| 2 — Architecture and design | Quality scenarios, drivers, 11 ADRs, views, data and state model, interfaces, security, test plan | [`docs/historial/evaluation-2/`](docs/historial/evaluation-2/) | Documented |
+| 3 — First increment | Apply → eligibility (simulated SIS) → triage → academic decision → nomination with quota → host decision → acceptance; 37 tests | [`docs/historial/evaluacion-3/`](docs/historial/evaluacion-3/) · tag `evaluation-3` | Implemented and verified (see its limitations) |
+| 4 — Change CR-04 | Destination suspension and mobility replanning | this branch | **In progress** |
 
 ## Key design decisions (summary)
 
-- **Modular monolith + background worker** over one PostgreSQL database; separate encrypted document store; ports/adapters for the simulated identity provider, SIS, partner portal and notification gateway.
+- **Modular monolith + background worker** over one PostgreSQL database; ports/adapters for the simulated identity provider, SIS and notification gateway.
 - **Quota integrity** is enforced by a database transaction with a per-opportunity lock, not by the screen.
-- **Partner changes:** a *material* change, once confirmed by the coordinator, returns **every active application** for reapplication in a new period; students are notified and previously approved ones get priority.
-- **Four separate records:** application, nomination, host decision and student acceptance — so "nominated" is never shown as "admitted".
+- **Separate records:** application, nomination, host decision and student acceptance — so "nominated" is never shown as "admitted".
 - **One accepted mobility per student per term**, enforced by a unique constraint; accepting withdraws the student's other applications of that term.
-- **Audit** is written in the same transaction as every change; **SIS stays the master** of academic data.
+- **Audit** is written in the same transaction as every change and is append-only for the runtime role; **SIS stays the master** of academic data.
 
 ## Conventions
 
-- **IDs:** `US-` user stories · `SC-` success criteria · `R-` risks · `STK-` stakeholders · `CL-` clarifications · `ASM-` assumptions · `QS-` quality scenarios · `E2-ADR-` decisions · `BR-` business rules · `T-` tests.
+- **IDs:** `US-` user stories · `SC-` success criteria · `R-` risks · `STK-` stakeholders · `CL-` clarifications · `ASM-` assumptions · `QS-` quality scenarios · `E2-ADR-` / `E3-ADR-` / `E4-ADR-` decisions · `BR-` business rules · `CR-04-BR-` change-request rules · `T-` tests.
 - **Diagrams** are Mermaid blocks; GitHub renders them directly in the Markdown files.
-- **Data** in examples is synthetic. Do not commit real student data or documents.
-- **Honesty rule:** every feature is labelled *designed*, *implemented* or *verified*; a diagram or a test plan does not establish that behaviour works.
+- **Data** is synthetic. Do not commit real student data, documents or secrets.
+- **Honesty rule:** every capability is labelled *implemented*, *simulated*, *designed* or *pending*; a diagram or a test plan does not establish that behaviour works.

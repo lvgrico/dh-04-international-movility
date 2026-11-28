@@ -1,5 +1,7 @@
 # IMAMS — Evaluation 3: architecture update + first executable increment
 
+> **Historical note (Evaluation 4):** this folder keeps the Evaluation 3 documentation and evidence as delivered (tag `evaluation-3`). Since Evaluation 4 the code lives at the repository root (`src/`, `tests/`, `scripts/`, `db/`); run every command below from the root. The evidence here was produced with the code of tag `evaluation-3`.
+
 **Team:** Laura González Rico · Jesús Marquez · Daniel Oliveros · Paulina Valencia — **Project DH-04** (International Mobility Application Management System), Software Design II, Horizon University.
 **Version:** increment 1 (v0.3.0). **Commit:** tag `evaluation-3`. **Video:** see `evidence/evaluation-3-video-link.md`.
 
