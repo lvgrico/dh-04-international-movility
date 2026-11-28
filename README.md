@@ -39,6 +39,9 @@ The simulator switches (`POST /sim/sis`, `POST /sim/notifier`, `GET /sim/state`)
 
 Synthetic users, seed data and endpoints: see [`docs/historial/evaluacion-3/README.md`](docs/historial/evaluacion-3/README.md).
 
+**Documents (Evaluation 4, closes E3 limitation L-3).** An opportunity may declare `requiredDocumentTypes` (e.g. `["PASSPORT","TRANSCRIPT"]`); a nomination is refused with `409 NOT_NOMINATABLE` until the latest version of each required document is accepted and not expired. Seed opportunity `OPP-2027-04` requires `PASSPORT` and `TRANSCRIPT`; `OPP-2027-01…03` keep no required documents, as published in Evaluation 3. The document store is **simulated**: uploaded bytes are hashed (SHA-256) and discarded; only metadata is kept.
+`POST /applications/{id}/documents` (student: `documentType`, `fileName`, `contentBase64`, optional `expiresOn`) · `POST /applications/{id}/documents/{docId}/decisions` (assigned adviser: `ACCEPT` / `REJECT` + `reason`) · `GET /applications/{id}/documents`.
+
 ## Repository structure
 
 ```text

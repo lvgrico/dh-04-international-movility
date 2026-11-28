@@ -6,6 +6,7 @@ import { appendAudit, appendOutbox, withTx } from '../infrastructure/db/unit-of-
 import { assertCanRead, requireRole } from './authz';
 import type { Deps } from './deps';
 import { evaluateCheck } from './eligibility-service';
+import { documentGapsFor } from './documents';
 
 export async function createDraft(deps: Deps, ctx: Ctx, input: { opportunityId: string; statement?: string }) {
   requireRole(ctx.actor, 'student');
@@ -87,6 +88,7 @@ export async function getStatus(deps: Deps, ctx: Ctx, applicationId: string) {
   const nom = (await deps.pool.query('SELECT * FROM nomination WHERE application_id=$1 ORDER BY created_at DESC LIMIT 1', [applicationId])).rows[0] ?? null;
   const host = nom ? (await deps.pool.query('SELECT outcome, recorded_by, recorded_at FROM host_decision WHERE nomination_id=$1', [nom.nomination_id])).rows[0] ?? null : null;
   const acc = nom ? (await deps.pool.query('SELECT status, accepted_at FROM mobility_acceptance WHERE nomination_id=$1', [nom.nomination_id])).rows[0] ?? null : null;
+  const docs = await documentGapsFor(deps.pool, app, deps.clock().toISOString().slice(0, 10));
 
   return {
     applicationId,
@@ -97,7 +99,10 @@ export async function getStatus(deps: Deps, ctx: Ctx, applicationId: string) {
     nomination: nom && { nominationId: nom.nomination_id, status: nom.status, label: nominationLabel(nom.status as NominationStatus), offerExpiresAt: nom.offer_expires_at, override: !!nom.override_justification },
     hostDecision: host && { outcome: host.outcome, recordedBy: host.recorded_by, recordedAt: host.recorded_at },
     acceptance: acc && { status: acc.status, label: 'Accepted by you', acceptedAt: acc.accepted_at },
-    nextAction: nextAction(app.workflow_state, elig?.outcome, nom?.status),
+    documents: { required: docs.required, gaps: docs.gaps },
+    nextAction: docs.gaps.length && ['DRAFT', 'SUBMITTED', 'IN_ACADEMIC_REVIEW', 'READY_FOR_NOMINATION'].includes(app.workflow_state)
+      ? `${nextAction(app.workflow_state, elig?.outcome, nom?.status)}. Required documents pending: ${docs.gaps.map((g) => `${g.documentType} (${g.reason})`).join(', ')}`
+      : nextAction(app.workflow_state, elig?.outcome, nom?.status),
   };
 }
 

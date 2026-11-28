@@ -41,6 +41,7 @@ CREATE TABLE requirement_version (
   min_credits          int  NOT NULL,
   places               int  NOT NULL CHECK (places >= 0),
   horizon_deadline     date NOT NULL,
+  required_document_types text[] NOT NULL DEFAULT '{}',   -- BR-02 / ADR-008: part of the material requirements
   material_fingerprint text NOT NULL,
   PRIMARY KEY (opportunity_id, version_no)
 );
@@ -146,6 +147,28 @@ CREATE TABLE outbox_event (
   attempt_count   int NOT NULL DEFAULT 0,
   next_attempt_at timestamptz NOT NULL DEFAULT now(),
   created_at      timestamptz NOT NULL DEFAULT now()
+);
+
+-- ---- Document versions (E2-ADR-008, BR-02, BR-07; closes E3 limitation L-3)
+-- Metadata only. The document store is SIMULATED: the uploaded bytes are hashed and discarded, never kept.
+-- A new upload is always a new row (versions are never overwritten); only the review fields of a version change.
+CREATE TABLE document_version (
+  document_id    text PRIMARY KEY,
+  application_id text NOT NULL REFERENCES application(application_id),
+  document_type  text NOT NULL,
+  version_no     int  NOT NULL,
+  file_name      text NOT NULL,
+  sha256         text NOT NULL,
+  size_bytes     int  NOT NULL CHECK (size_bytes > 0),
+  expires_on     date,
+  status         text NOT NULL DEFAULT 'SUBMITTED' CHECK (status IN ('SUBMITTED','ACCEPTED','REJECTED')),
+  uploaded_by    text NOT NULL,
+  uploaded_at    timestamptz NOT NULL DEFAULT now(),
+  reviewed_by    text,
+  reviewed_at    timestamptz,
+  review_reason  text,
+  UNIQUE (application_id, document_type, version_no),
+  CHECK (status <> 'REJECTED' OR review_reason IS NOT NULL)
 );
 
 -- ---- Simulator switches (SIMULATION ONLY; Evaluation 4, closes E3 limitation L-8)

@@ -4,6 +4,8 @@ import type { Ctx } from '../domain/types';
 import { appendAudit, appendOutbox, withTx } from '../infrastructure/db/unit-of-work';
 import { requireRole } from './authz';
 import type { Deps } from './deps';
+import { describeGaps } from '../domain/documents';
+import { documentGapsFor } from './documents';
 
 /**
  * E2-ADR-003 / QS-01. One transaction: lock the OPPORTUNITY row exclusively, count ACTIVE nominations,
@@ -25,6 +27,11 @@ export async function nominate(deps: Deps, ctx: Ctx, applicationId: string, inpu
       throw E.notNominatable(`Application is ${app.workflow_state}; it must be READY_FOR_NOMINATION (eligible, triaged and academically approved)`);
     }
     assertApplicationTransition(app.workflow_state, 'NOMINATED');
+
+    // BR-02 (closes E3 limitation L-3): every required document's LATEST version accepted and not expired.
+    // Checked inside the transaction that holds the application row, so an upload or review cannot race it.
+    const docs = await documentGapsFor(c, app, deps.clock().toISOString().slice(0, 10));
+    if (docs.gaps.length) throw E.notNominatable(`Required documents are not accepted: ${describeGaps(docs.gaps)}`);
 
     const places = Number((await c.query(
       'SELECT places FROM requirement_version WHERE opportunity_id=$1 AND version_no=$2', [opp.opportunity_id, opp.current_version_no])).rows[0].places);

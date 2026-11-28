@@ -8,6 +8,7 @@ import { createDraft, getAudit, getStatus, saveDraft, submitApplication } from '
 import type { Deps } from '../application/deps';
 import { retryPendingEligibility } from '../application/eligibility-service';
 import { nominate, recordHostDecision } from '../application/nominations';
+import { decideDocument, listDocuments, uploadDocument } from '../application/documents';
 import { listOpportunities, placesUtilisation, publishOpportunity } from '../application/opportunities';
 import { expireOffers } from '../application/offers';
 import { processOutbox } from '../application/outbox-worker';
@@ -25,7 +26,7 @@ const wrap = (fn: (req: AuthedRequest, res: Response) => Promise<unknown>) =>
 
 export function createApp({ deps, simulators }: AppOptions) {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));   // documents travel as base64 (max 1 MiB of content)
   const v1 = express.Router();
 
   // ---- Simulated institutional login (IdentityPort stand-in, E2-ADR-009): synthetic subjects only.
@@ -64,6 +65,9 @@ export function createApp({ deps, simulators }: AppOptions) {
   v1.post('/applications/:id/nominations', authed(async (req, res) => { res.status(201).json(await nominate(deps, req.ctx, req.params.id, req.body ?? {})); }));
   v1.get('/applications/:id/status', authed(async (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json(await getStatus(deps, req.ctx, req.params.id)); }));
   v1.get('/applications/:id/audit', authed(async (req, res) => { res.json(await getAudit(deps, req.ctx, req.params.id)); }));
+  v1.get('/applications/:id/documents', authed(async (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json(await listDocuments(deps, req.ctx, req.params.id)); }));
+  v1.post('/applications/:id/documents', authed(async (req, res) => { res.status(201).json(await uploadDocument(deps, req.ctx, req.params.id, req.body ?? {})); }));
+  v1.post('/applications/:id/documents/:docId/decisions', authed(async (req, res) => { res.json(await decideDocument(deps, req.ctx, req.params.id, req.params.docId, req.body ?? {})); }));
   v1.post('/nominations/:id/host-decisions', authed(async (req, res) => { res.status(201).json(await recordHostDecision(deps, req.ctx, req.params.id, req.body)); }));
   v1.post('/nominations/:id/acceptances', authed(async (req, res) => { res.json(await acceptOffer(deps, req.ctx, req.params.id)); }));
 
