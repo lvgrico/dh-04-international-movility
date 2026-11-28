@@ -27,11 +27,15 @@ export $(grep -v '^#' .env | xargs)
 createdb -h localhost -U postgres imams_test   # only for tests; with docker: docker compose exec db createdb -U postgres imams_test
 npm run db:reset                 # schema, role imams_app, synthetic seed
 
-npm start                        # API on http://localhost:3000
+npm start                        # API on http://localhost:3000 (ENABLE_SIMULATORS=true exposes /sim/*)
+npm run worker                   # optional separate worker; it shares the simulator switches with the API
 npm run demo                     # second terminal: scripted walkthrough of the Evaluation 3 flow
 npm run typecheck
 npm test                         # QUOTA_TRIALS=100 ACCEPT_TRIALS=50 npm test for the evidence run
+RESPONSABLE="Your Name" SIS_TRIALS=20 npm run measure:sis   # QS-03 evidence -> evidence/sis-recovery.md (resets the DB)
 ```
+
+The simulator switches (`POST /sim/sis`, `POST /sim/notifier`, `GET /sim/state`) are stored in the database table `sim_state`, so the API and the standalone worker always see the same simulated SIS and notification gateway.
 
 Synthetic users, seed data and endpoints: see [`docs/historial/evaluacion-3/README.md`](docs/historial/evaluacion-3/README.md).
 
