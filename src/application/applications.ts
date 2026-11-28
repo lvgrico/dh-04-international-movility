@@ -7,6 +7,7 @@ import { assertCanRead, requireRole } from './authz';
 import type { Deps } from './deps';
 import { evaluateCheck } from './eligibility-service';
 import { documentGapsFor } from './documents';
+import { activeRestriction, assertNotOnHold, studentDisruptionView } from './disruptions';
 
 export async function createDraft(deps: Deps, ctx: Ctx, input: { opportunityId: string; statement?: string }) {
   requireRole(ctx.actor, 'student');
@@ -49,6 +50,9 @@ export async function submitApplication(deps: Deps, ctx: Ctx, applicationId: str
     const opp = (await c.query('SELECT * FROM opportunity WHERE opportunity_id=$1 FOR SHARE', [head.opportunity_id])).rows[0];
     const app = (await c.query('SELECT * FROM application WHERE application_id=$1 FOR UPDATE', [applicationId])).rows[0];
     assertApplicationTransition(app.workflow_state, 'SUBMITTED');
+    const restriction = await activeRestriction(c, opp, 'applications', deps.clock().toISOString());
+    if (restriction) throw E.applicationsSuspended(`Disruption ${restriction.disruption_id} (${restriction.disruption_type}) does not allow new applications`);
+    await assertNotOnHold(c, applicationId);
     if (!app.statement || app.statement.trim().length < 10) {
       throw E.validation('statement is required (minimum 10 characters)');
     }
@@ -89,6 +93,7 @@ export async function getStatus(deps: Deps, ctx: Ctx, applicationId: string) {
   const host = nom ? (await deps.pool.query('SELECT outcome, recorded_by, recorded_at FROM host_decision WHERE nomination_id=$1', [nom.nomination_id])).rows[0] ?? null : null;
   const acc = nom ? (await deps.pool.query('SELECT status, accepted_at FROM mobility_acceptance WHERE nomination_id=$1', [nom.nomination_id])).rows[0] ?? null : null;
   const docs = await documentGapsFor(deps.pool, app, deps.clock().toISOString().slice(0, 10));
+  const disruption = await studentDisruptionView(deps.pool, applicationId, app.workflow_state, (nom?.status ?? null) as NominationStatus | null);
 
   return {
     applicationId,
@@ -100,7 +105,10 @@ export async function getStatus(deps: Deps, ctx: Ctx, applicationId: string) {
     hostDecision: host && { outcome: host.outcome, recordedBy: host.recorded_by, recordedAt: host.recorded_at },
     acceptance: acc && { status: acc.status, label: 'Accepted by you', acceptedAt: acc.accepted_at },
     documents: { required: docs.required, gaps: docs.gaps },
-    nextAction: docs.gaps.length && ['DRAFT', 'SUBMITTED', 'IN_ACADEMIC_REVIEW', 'READY_FOR_NOMINATION'].includes(app.workflow_state)
+    disruption,
+    nextAction: disruption
+      ? `On hold: ${disruption.message} Choose one of: ${disruption.allowedOptions.join(', ')}`
+      : docs.gaps.length && ['DRAFT', 'SUBMITTED', 'IN_ACADEMIC_REVIEW', 'READY_FOR_NOMINATION'].includes(app.workflow_state)
       ? `${nextAction(app.workflow_state, elig?.outcome, nom?.status)}. Required documents pending: ${docs.gaps.map((g) => `${g.documentType} (${g.reason})`).join(', ')}`
       : nextAction(app.workflow_state, elig?.outcome, nom?.status),
   };

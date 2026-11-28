@@ -10,6 +10,7 @@ export interface PublishInput {
   opportunityId?: string; destination: string; term: string; places: number;
   minGpa: number; minCredits: number; opensOn: string; closesOn: string; horizonDeadline: string;
   requiredDocumentTypes?: string[];
+  partnerId?: string;
 }
 
 export async function publishOpportunity(deps: Deps, ctx: Ctx, input: PublishInput) {
@@ -38,7 +39,7 @@ export async function publishOpportunity(deps: Deps, ctx: Ctx, input: PublishInp
   await withTx(deps.pool, async (c) => {
     const dup = await c.query('SELECT 1 FROM opportunity WHERE opportunity_id=$1', [id]);
     if (dup.rowCount) throw E.validation(`Opportunity ${id} already exists`);
-    await c.query('INSERT INTO opportunity(opportunity_id,destination,term) VALUES ($1,$2,$3)', [id, input.destination, input.term]);
+    await c.query('INSERT INTO opportunity(opportunity_id,destination,partner_id,term) VALUES ($1,$2,$3,$4)', [id, input.destination, input.partnerId ?? null, input.term]);
     await c.query(
       `INSERT INTO requirement_version(opportunity_id,version_no,min_gpa,min_credits,places,horizon_deadline,required_document_types,material_fingerprint)
        VALUES ($1,1,$2,$3,$4,$5,$6,$7)`,
@@ -53,7 +54,7 @@ export async function publishOpportunity(deps: Deps, ctx: Ctx, input: PublishInp
 
 export async function listOpportunities(deps: Deps) {
   const r = await deps.pool.query(
-    `SELECT o.opportunity_id AS "opportunityId", o.destination, o.term, v.places, v.required_document_types AS "requiredDocumentTypes",
+    `SELECT o.opportunity_id AS "opportunityId", o.destination, o.partner_id AS "partnerId", o.term, v.places, v.required_document_types AS "requiredDocumentTypes",
             p.opens_on::text AS "opensOn", p.closes_on::text AS "closesOn"
        FROM opportunity o
        JOIN requirement_version v ON v.opportunity_id=o.opportunity_id AND v.version_no=o.current_version_no

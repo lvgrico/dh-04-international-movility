@@ -11,7 +11,7 @@ export const WITHDRAWABLE_APPLICATION_STATES: WorkflowState[] = [
 
 /** Transitions implemented in increment 1 (subset of V-STATE-APP). */
 const APPLICATION_TRANSITIONS: Record<string, WorkflowState[]> = {
-  DRAFT: ['SUBMITTED'],
+  DRAFT: ['SUBMITTED', 'WITHDRAWN'],                 // E4: a student may discard a draft
   SUBMITTED: ['IN_ACADEMIC_REVIEW', 'REJECTED', 'WITHDRAWN'],
   IN_ACADEMIC_REVIEW: ['READY_FOR_NOMINATION', 'REJECTED', 'WITHDRAWN'],
   READY_FOR_NOMINATION: ['NOMINATED', 'WITHDRAWN'],
@@ -27,6 +27,7 @@ export function assertApplicationTransition(from: WorkflowState, to: WorkflowSta
 const NOMINATION_TRANSITIONS: Record<string, NominationStatus[]> = {
   AWAITING_HOST_DECISION: ['ADMITTED', 'REFUSED', 'REVOKED'],
   ADMITTED: ['ACCEPTED', 'DECLINED', 'OFFER_EXPIRED', 'REVOKED'],
+  ACCEPTED: ['REVOKED'],                              // E4: withdrawal after acceptance releases it
 };
 
 export function assertNominationTransition(from: NominationStatus, to: NominationStatus): void {

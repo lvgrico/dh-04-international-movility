@@ -42,6 +42,17 @@ Synthetic users, seed data and endpoints: see [`docs/historial/evaluacion-3/READ
 **Documents (Evaluation 4, closes E3 limitation L-3).** An opportunity may declare `requiredDocumentTypes` (e.g. `["PASSPORT","TRANSCRIPT"]`); a nomination is refused with `409 NOT_NOMINATABLE` until the latest version of each required document is accepted and not expired. Seed opportunity `OPP-2027-04` requires `PASSPORT` and `TRANSCRIPT`; `OPP-2027-01…03` keep no required documents, as published in Evaluation 3. The document store is **simulated**: uploaded bytes are hashed (SHA-256) and discarded; only metadata is kept.
 `POST /applications/{id}/documents` (student: `documentType`, `fileName`, `contentBase64`, optional `expiresOn`) · `POST /applications/{id}/documents/{docId}/decisions` (assigned adviser: `ACCEPT` / `REJECT` + `reason`) · `GET /applications/{id}/documents`.
 
+**Destination disruptions (Evaluation 4, change request CR-04).** A coordinator with the permission `disruption.manage` (seed: `coord-01`, `coord-senior`) registers an institutional notice; the system identifies every affected application by scope (partner, opportunity and/or academic period), pauses it without rejecting or deleting it, blocks new nominations (and new applications, if the notice says so), keeps offers from lapsing while students wait, and tells each student the public message only — never the internal notes. Each affected application gets options according to its stage (draft / in review / ready / nominated / admitted / accepted). Registering the same notice twice is a no-op.
+`POST /disruptions` · `GET /disruptions/{id}` (coordinator; includes internal notes) · `POST /disruptions/{id}/affected-applications/{appId}/options` (student: `WAIT`, `ALTERNATIVE`, `POSTPONE`, `VIRTUAL`, `WITHDRAW`, by stage) · `POST /applications/{id}/withdrawals` · `POST /nominations/{id}/declinations`. The student sees the case in `GET /applications/{id}/status` → `disruption`.
+
+```json
+POST /api/v1/disruptions
+{ "sourceEventId": "MOB-DISRUPTION-2026-014", "scope": { "partnerId": "PARTNER-EU-018", "academicPeriod": "2027-S1" },
+  "disruptionType": "NOMINATIONS_SUSPENDED", "effectiveAt": "2026-11-10T14:00:00Z", "expectedReviewDate": "2026-12-01",
+  "reasonCategory": "TRAVEL_AND_OPERATIONAL_RISK", "newApplicationsAllowed": false, "newNominationsAllowed": false,
+  "internalNotes": "restricted text", "studentMessage": "Your destination is temporarily suspended; your application is kept." }
+```
+
 ## Repository structure
 
 ```text

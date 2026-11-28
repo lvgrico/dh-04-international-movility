@@ -4,15 +4,20 @@ import type { Ctx } from '../domain/types';
 import { appendAudit, appendOutbox, withTx } from '../infrastructure/db/unit-of-work';
 import { requireRole } from './authz';
 import type { Deps } from './deps';
+import { activeHold, assertNotOnHold } from './disruptions';
 
 /**
  * E2-ADR-011 / QS-08 / BR-16. The unique partial index on mobility_acceptance(student, term) is the guard.
  *
- * LOCK ORDER (identified while implementing; see docs/architecture-update.md):
+ * LOCK ORDER (E3-ADR-003, refined in Evaluation 4 by E4-ADR-002):
  *   1. insert the acceptance row FIRST (blocks/fails on the unique index),
- *   2. only then lock the nomination, then the student's other application rows.
+ *   2. then lock ALL the student's application rows of the term, own one included, in id order,
+ *   3. only then lock the nomination.
  * Locking the nomination before the insert creates a deadlock when two offers of the same student are accepted
- * at once (each cascade needs the other's nomination row). Acceptance never takes an opportunity row.
+ * at once (each cascade needs the other's nomination row). Taking the application rows in id order before the
+ * nomination is what a disruption registration also does (opportunities -> applications), so an acceptance and a
+ * suspension cannot deadlock, and the hold check below sees a suspension that committed first.
+ * Acceptance never takes an opportunity row.
  */
 export async function acceptOffer(deps: Deps, ctx: Ctx, nominationId: string) {
   requireRole(ctx.actor, 'student');
@@ -35,6 +40,10 @@ export async function acceptOffer(deps: Deps, ctx: Ctx, nominationId: string) {
       throw E.invalidState(`Only an ADMITTED offer can be accepted (current: ${head.status})`);
     }
 
+    // CR-04-BR-02: a paused application can neither accept nor lose its offer by expiry while it waits.
+    const hold = await activeHold(c, head.application_id);
+    if (hold) throw E.applicationOnHold(`Affected by ${hold.disruption_id} (${hold.disruption_type}); case status ${hold.handling_status}`);
+
     // QS-09: the SERVER clock decides. An expired offer releases its place and is reported as OFFER_EXPIRED.
     if (head.offer_expires_at && new Date(head.offer_expires_at).getTime() <= deps.clock().getTime()) {
       const upd = await c.query(`UPDATE nomination SET status='OFFER_EXPIRED' WHERE nomination_id=$1 AND status='ADMITTED'`, [nominationId]);
@@ -56,16 +65,20 @@ export async function acceptOffer(deps: Deps, ctx: Ctx, nominationId: string) {
       throw e;
     }
 
-    // 2. now lock and re-check the nomination
+    // 2. lock the student's applications of the term (own one included) in id order, then re-check the hold
+    const locked = (await c.query(
+      `SELECT a.application_id, a.workflow_state FROM application a JOIN opportunity o ON o.opportunity_id=a.opportunity_id
+        WHERE a.student_subject=$1 AND o.term=$2 AND (a.application_id=$3 OR a.workflow_state = ANY($4))
+        ORDER BY a.application_id FOR UPDATE OF a`,
+      [head.student_subject, head.term, head.application_id, WITHDRAWABLE_APPLICATION_STATES])).rows;
+    await assertNotOnHold(c, head.application_id);
+
+    // 3. now lock and re-check the nomination
     const nom = (await c.query('SELECT status FROM nomination WHERE nomination_id=$1 FOR UPDATE', [nominationId])).rows[0];
     if (nom.status !== 'ADMITTED') throw E.invalidState(`Offer is no longer open (current: ${nom.status})`);
 
-    // 3. cascade: withdraw the student's other active applications of the same term, release their places
-    const others = (await c.query(
-      `SELECT a.application_id, a.workflow_state FROM application a JOIN opportunity o ON o.opportunity_id=a.opportunity_id
-        WHERE a.student_subject=$1 AND o.term=$2 AND a.application_id<>$3 AND a.workflow_state = ANY($4)
-        ORDER BY a.application_id FOR UPDATE OF a`,
-      [head.student_subject, head.term, head.application_id, WITHDRAWABLE_APPLICATION_STATES])).rows;
+    // 4. cascade: withdraw the student's other active applications of the same term, release their places
+    const others = locked.filter((a) => a.application_id !== head.application_id);
 
     const withdrawn: string[] = [];
     for (const o of others) {

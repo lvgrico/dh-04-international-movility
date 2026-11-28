@@ -30,6 +30,7 @@ CREATE TABLE adviser_assignment (                     -- ASM-006: adviser -> opp
 CREATE TABLE opportunity (
   opportunity_id     text PRIMARY KEY,
   destination        text NOT NULL,
+  partner_id         text,                            -- CR-04: a disruption may be scoped by partner
   term               text NOT NULL,
   current_version_no int  NOT NULL DEFAULT 1,
   row_version        int  NOT NULL DEFAULT 1
@@ -170,6 +171,54 @@ CREATE TABLE document_version (
   UNIQUE (application_id, document_type, version_no),
   CHECK (status <> 'REJECTED' OR review_reason IS NOT NULL)
 );
+
+-- ---- CR-04 disruptions (Evaluation 4, E4-ADR-001): a fact about opportunities, kept apart from the application state
+CREATE TABLE disruption (
+  disruption_id            text PRIMARY KEY,
+  source_event_id          text NOT NULL UNIQUE,          -- id of the official notice; registering it twice is a no-op
+  disruption_type          text NOT NULL CHECK (disruption_type IN
+    ('SUSPENDED','CANCELLED','NOMINATIONS_SUSPENDED','VIRTUAL_ONLY','DEPARTURE_POSTPONED')),
+  scope_partner_id         text,
+  scope_opportunity_id     text REFERENCES opportunity(opportunity_id),
+  scope_academic_period    text,
+  reason_category          text NOT NULL,
+  internal_notes           text,                          -- RESTRICTED: never in student-facing output (CR-04-BR-07)
+  student_message          text NOT NULL,                 -- what students may be told
+  new_applications_allowed boolean NOT NULL,
+  new_nominations_allowed  boolean NOT NULL,
+  effective_at             timestamptz NOT NULL,
+  expected_review_date     date,
+  status                   text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','LIFTED')),
+  registered_by            text NOT NULL,
+  registered_at            timestamptz NOT NULL DEFAULT now(),
+  CHECK (scope_partner_id IS NOT NULL OR scope_opportunity_id IS NOT NULL OR scope_academic_period IS NOT NULL)
+);
+-- CR-04-BR-09: every status change keeps its effective date and responsible user
+CREATE TABLE disruption_status_change (
+  change_id     bigserial PRIMARY KEY,
+  disruption_id text NOT NULL REFERENCES disruption(disruption_id),
+  from_status   text,
+  to_status     text NOT NULL,
+  effective_at  timestamptz NOT NULL,
+  changed_by    text NOT NULL,
+  reason        text,
+  changed_at    timestamptz NOT NULL DEFAULT now()
+);
+-- How each affected application is handled (CR-04-BR-02/03). The application row itself is not rewritten.
+CREATE TABLE affected_application (
+  disruption_id      text NOT NULL REFERENCES disruption(disruption_id),
+  application_id     text NOT NULL REFERENCES application(application_id),
+  stage_at_impact    text NOT NULL CHECK (stage_at_impact IN ('DRAFT','IN_REVIEW','READY_FOR_NOMINATION','NOMINATED','ADMITTED','ACCEPTED')),
+  handling_status    text NOT NULL DEFAULT 'ON_HOLD' CHECK (handling_status IN ('ON_HOLD','OPTION_RECORDED','REVIEW_REQUIRED','RESOLVED')),
+  student_option     text CHECK (student_option IN ('WAIT','ALTERNATIVE','POSTPONE','VIRTUAL','WITHDRAW')),
+  option_note        text,
+  option_recorded_by text,
+  option_recorded_at timestamptz,
+  affected_at        timestamptz NOT NULL DEFAULT now(),
+  resolved_at        timestamptz,
+  PRIMARY KEY (disruption_id, application_id)
+);
+CREATE INDEX affected_application_app_idx ON affected_application(application_id) WHERE handling_status <> 'RESOLVED';
 
 -- ---- Simulator switches (SIMULATION ONLY; Evaluation 4, closes E3 limitation L-8)
 -- Shared by the API process and the standalone worker, so `POST /sim/sis` and `POST /sim/notifier`

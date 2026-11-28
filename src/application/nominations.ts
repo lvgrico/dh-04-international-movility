@@ -6,6 +6,7 @@ import { requireRole } from './authz';
 import type { Deps } from './deps';
 import { describeGaps } from '../domain/documents';
 import { documentGapsFor } from './documents';
+import { activeRestriction, assertNotOnHold } from './disruptions';
 
 /**
  * E2-ADR-003 / QS-01. One transaction: lock the OPPORTUNITY row exclusively, count ACTIVE nominations,
@@ -27,6 +28,12 @@ export async function nominate(deps: Deps, ctx: Ctx, applicationId: string, inpu
       throw E.notNominatable(`Application is ${app.workflow_state}; it must be READY_FOR_NOMINATION (eligible, triaged and academically approved)`);
     }
     assertApplicationTransition(app.workflow_state, 'NOMINATED');
+
+    // CR-04-BR-01: no new nomination while an active disruption suspends them. Checked with the opportunity row
+    // locked, so a suspension being registered at the same moment is either seen here or waits for this commit.
+    const restriction = await activeRestriction(c, opp, 'nominations', deps.clock().toISOString());
+    if (restriction) throw E.opportunitySuspended(`Disruption ${restriction.disruption_id} (${restriction.disruption_type}) is active for this opportunity`);
+    await assertNotOnHold(c, applicationId);
 
     // BR-02 (closes E3 limitation L-3): every required document's LATEST version accepted and not expired.
     // Checked inside the transaction that holds the application row, so an upload or review cannot race it.

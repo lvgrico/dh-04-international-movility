@@ -27,6 +27,14 @@ export const E = {
   termAlreadyAccepted: () =>
     new AppError(409, 'TERM_ALREADY_ACCEPTED', 'The student already accepted a mobility in this term'),
   offerExpired: () => new AppError(409, 'OFFER_EXPIRED', 'The acceptance window has closed'),
+  opportunitySuspended: (detail: string) =>
+    new AppError(409, 'OPPORTUNITY_SUSPENDED', 'New nominations are suspended for this opportunity', detail),
+  applicationsSuspended: (detail: string) =>
+    new AppError(409, 'APPLICATIONS_SUSPENDED', 'New applications are suspended for this opportunity', detail),
+  applicationOnHold: (detail: string) =>
+    new AppError(409, 'APPLICATION_ON_HOLD', 'The application is on hold because of a destination disruption', detail),
+  optionNotAllowed: (detail: string) =>
+    new AppError(409, 'OPTION_NOT_ALLOWED', 'This option is not available at the current stage', detail),
   periodClosed: () => new AppError(409, 'PERIOD_CLOSED', 'No application period is open for this opportunity'),
   validation: (detail: string) => new AppError(422, 'VALIDATION_FAILED', 'Validation failed', detail),
   dependencyUnavailable: (detail?: string) => new AppError(503, 'DEPENDENCY_UNAVAILABLE', 'A dependency is unavailable', detail),

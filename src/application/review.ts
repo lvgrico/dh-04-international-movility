@@ -4,6 +4,7 @@ import type { Ctx } from '../domain/types';
 import { appendAudit, appendOutbox, withTx } from '../infrastructure/db/unit-of-work';
 import { adviserAssigned, requireRole } from './authz';
 import type { Deps } from './deps';
+import { assertNotOnHold } from './disruptions';
 
 /** Adviser triage. Cannot advance unless eligibility is ELIGIBLE (CL-015). */
 export async function triage(deps: Deps, ctx: Ctx, applicationId: string, input: { decision: 'ACCEPT' | 'REJECT'; reason?: string }) {
@@ -16,6 +17,7 @@ export async function triage(deps: Deps, ctx: Ctx, applicationId: string, input:
     if (!app) throw E.notFound();
     if (!(await adviserAssigned(c, ctx.actor.subject, app.opportunity_id))) throw E.forbidden('Application is outside your assigned opportunities');
 
+    await assertNotOnHold(c, applicationId);                // CR-04: an affected application does not advance
     const to = input.decision === 'ACCEPT' ? 'IN_ACADEMIC_REVIEW' : 'REJECTED';
     assertApplicationTransition(app.workflow_state, to);
     if (to === 'IN_ACADEMIC_REVIEW') {
@@ -41,6 +43,7 @@ export async function academicDecision(deps: Deps, ctx: Ctx, applicationId: stri
     if (!app) throw E.notFound();
     if (!app.programme || app.programme !== ctx.actor.programme) throw E.forbidden('Application is outside your programme');
 
+    await assertNotOnHold(c, applicationId);
     const to = input.decision === 'APPROVED' ? 'READY_FOR_NOMINATION' : 'REJECTED';
     assertApplicationTransition(app.workflow_state, to);
     await c.query('UPDATE application SET workflow_state=$2, row_version=row_version+1 WHERE application_id=$1', [applicationId, to]);

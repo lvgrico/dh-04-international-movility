@@ -9,6 +9,7 @@ import type { Deps } from '../application/deps';
 import { retryPendingEligibility } from '../application/eligibility-service';
 import { nominate, recordHostDecision } from '../application/nominations';
 import { decideDocument, listDocuments, uploadDocument } from '../application/documents';
+import { declineOffer, getDisruption, recordStudentOption, registerDisruption, withdrawApplication } from '../application/disruptions';
 import { listOpportunities, placesUtilisation, publishOpportunity } from '../application/opportunities';
 import { expireOffers } from '../application/offers';
 import { processOutbox } from '../application/outbox-worker';
@@ -69,6 +70,16 @@ export function createApp({ deps, simulators }: AppOptions) {
   v1.post('/applications/:id/documents', authed(async (req, res) => { res.status(201).json(await uploadDocument(deps, req.ctx, req.params.id, req.body ?? {})); }));
   v1.post('/applications/:id/documents/:docId/decisions', authed(async (req, res) => { res.json(await decideDocument(deps, req.ctx, req.params.id, req.params.docId, req.body ?? {})); }));
   v1.post('/nominations/:id/host-decisions', authed(async (req, res) => { res.status(201).json(await recordHostDecision(deps, req.ctx, req.params.id, req.body)); }));
+  v1.post('/applications/:id/withdrawals', authed(async (req, res) => { res.json(await withdrawApplication(deps, req.ctx, req.params.id, req.body ?? {})); }));
+  v1.post('/nominations/:id/declinations', authed(async (req, res) => { res.json(await declineOffer(deps, req.ctx, req.params.id)); }));
+  v1.post('/disruptions', authed(async (req, res) => {
+    const r = await registerDisruption(deps, req.ctx, req.body ?? {});
+    res.status(r.duplicate ? 200 : 201).json(r);
+  }));
+  v1.get('/disruptions/:id', authed(async (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json(await getDisruption(deps, req.ctx, req.params.id)); }));
+  v1.post('/disruptions/:id/affected-applications/:appId/options', authed(async (req, res) => {
+    res.json(await recordStudentOption(deps, req.ctx, req.params.id, req.params.appId, req.body ?? {}));
+  }));
   v1.post('/nominations/:id/acceptances', authed(async (req, res) => { res.json(await acceptOffer(deps, req.ctx, req.params.id)); }));
 
   app.use('/api/v1', v1);
