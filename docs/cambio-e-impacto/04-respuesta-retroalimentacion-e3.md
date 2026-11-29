@@ -1,0 +1,19 @@
+# Respuesta a la retroalimentación de la Evaluación 3
+
+Cada comentario del profesor, qué se hizo, dónde está la evidencia y qué queda pendiente. La versión base es el tag `evaluation-3`; las correcciones están en la rama `evaluation-4`.
+
+| # | Comentario | Qué se hizo | Evidencia | Estado |
+|---|---|---|---|---|
+| 1 | *Weakness:* "Address the documented nomination document-gate gap" (L-3, F-5) | Módulo mínimo de documentos (E4-ADR-006): versiones inmutables, revisión por el asesor asignado, vencimiento. La nominación exige que la **última** versión de cada documento requerido esté aceptada y vigente, comprobado dentro de la transacción que ya bloquea la oportunidad → `409 NOT_NOMINATABLE` con la lista de faltantes. El almacén de archivos es simulado (solo hash y metadatos) | `src/application/documents.ts`, `src/domain/documents.ts`; T-DOC-00..05; la prueba falla si se quita el control | **Resuelto** (almacén simulado) |
+| 2 | *Weakness:* "measure the SIS recovery target" (QS-03 ≤ 60 s, L-7) | Prueba T-INT-04 con el worker en su horario real, sin forzar reintentos, y `npm run measure:sis`, que levanta la API y el worker como procesos separados y mide N caídas del SIS | `evidence/sis-recovery.md` (20 intentos, generado sobre la versión entregada; en la medición de prueba del 28 de noviembre el peor caso fue 5,7 s); T-INT-04 | **Resuelto** |
+| 3 | "The missing … worker limitations bound the result" (L-6) | El worker envía cada evento del outbox en **su propia transacción**: un error inesperado en un aviso ya no deshace ni duplica los ya enviados; se guardan hora de entrega y último error por destinatario | `src/application/outbox-worker.ts`; T-NOT-02 (falla con el worker de la E3) | **Resuelto**; queda el candado de una fila mientras se llama a la pasarela (riesgo bajo a este volumen) |
+| 4 | *Inconsistency:* "The standalone worker and demo endpoint have different simulator-state boundaries" (L-8) | Los interruptores del simulador se guardan en la tabla `sim_state`; la API y el worker independiente leen el mismo estado. El ciclo del worker se extrajo a `worker-loop.ts` y lo usan el proceso y la prueba de tiempo | `src/infrastructure/adapters/sim-state.ts`; T-SIM-01..02 (T-SIM-01 falla si el estado no es compartido); `measure:sis` usa procesos separados | **Resuelto** |
+| 5 | *Inconsistency:* "The visible frontend is a static prototype. The runnable increment is the documented API, database and worker" (L-1) | Se mantiene como prototipo estático y se declara en el README, en la vista de contenedores y en el video. El incremento ejecutable y CR-04 se demuestran con la API, `npm run demo:cr04` y las pruebas. Se decidió no conectar pantallas: no suma a los criterios de la evaluación y competía con la documentación y la evidencia | `README.md`; `docs/arquitectura-y-adrs/arquitectura-vigente.md` §2 | **Pendiente declarado** |
+| 6 | "Why .rar tho" | La entrega es un `.zip` | Archivo de entrega | **Resuelto** |
+| 7 | *Strength:* "Persistent mobility API … explicit quota, host decision and retry evidence" | Se conservó: las 37 pruebas de la Evaluación 3 siguen en la suite **sin modificaciones** y pasan; el orden de candados se amplió con dos carreras nuevas (T-DIS-12/13, T-ALT-06) | `evidence/test-run.md` | Conservado |
+
+## Lo que también se corrigió al revisar
+
+- **Placeholders y textos desactualizados:** el README de la raíz decía "design phase" y no mencionaba la Evaluación 3; ahora describe la versión real en cinco pasos.
+- **Estructura:** el código se movió de `docs/evaluacion-3/` a la raíz en un commit que solo mueve archivos (56 renombres, 0 líneas cambiadas); las evaluaciones anteriores quedan en `docs/historial/` tal como se entregaron.
+- **Evidencia con autoría:** `test-run.txt` de la E3 no decía commit ni responsable; `npm run evidence:tests` y `npm run measure:sis` los escriben siempre.

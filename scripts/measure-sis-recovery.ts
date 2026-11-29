@@ -87,7 +87,7 @@ async function main() {
     const pct = (p: number) => times[Math.min(times.length - 1, Math.ceil((p / 100) * times.length) - 1)];
     const passed = results.every((r) => r.ok);
     const commit = sh('git rev-parse --short HEAD', 'unknown');
-    const dirty = sh('git status --porcelain', '') ? ' (with uncommitted changes)' : '';
+    const dirty = sh('git status --porcelain --untracked-files=no', '') ? ' (with uncommitted changes)' : '';
     const tag = sh('git describe --tags --exact-match', '');
     const who = process.env.RESPONSABLE ?? sh('git config user.name', '[NOT SET: run with RESPONSABLE="Name"]');
 

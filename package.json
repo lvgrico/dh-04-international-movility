@@ -1,8 +1,8 @@
 {
   "name": "imams-increment-1",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "IMAMS - first executable increment (Evaluation 3), DH-04",
+  "description": "IMAMS - Evaluation 4 increment with change request CR-04, DH-04",
   "type": "module",
   "engines": { "node": ">=20" },
   "scripts": {
@@ -14,6 +14,7 @@
     "demo": "tsx scripts/demo.ts",
     "demo:cr04": "tsx scripts/demo-cr04.ts",
     "measure:sis": "tsx scripts/measure-sis-recovery.ts",
+    "evidence:tests": "tsx scripts/evidence-tests.ts",
     "test": "node --import tsx --test --test-concurrency=1 tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
