@@ -9,7 +9,10 @@ import type { Deps } from '../application/deps';
 import { retryPendingEligibility } from '../application/eligibility-service';
 import { nominate, recordHostDecision } from '../application/nominations';
 import { decideDocument, listDocuments, uploadDocument } from '../application/documents';
-import { createAlternative, declineOffer, getDisruption, recordStudentOption, registerDisruption, withdrawApplication } from '../application/disruptions';
+import {
+  acknowledgeNotice, createAlternative, declineOffer, disruptionReport, getDisruption, liftDisruption, listDisruptions,
+  recordStudentOption, registerDisruption, resumeCase, withdrawApplication,
+} from '../application/disruptions';
 import { listOpportunities, placesUtilisation, publishOpportunity } from '../application/opportunities';
 import { expireOffers } from '../application/offers';
 import { processOutbox } from '../application/outbox-worker';
@@ -76,6 +79,15 @@ export function createApp({ deps, simulators }: AppOptions) {
   v1.post('/disruptions', authed(async (req, res) => {
     const r = await registerDisruption(deps, req.ctx, req.body ?? {});
     res.status(r.duplicate ? 200 : 201).json(r);
+  }));
+  v1.get('/disruptions', authed(async (req, res) => { res.json(await listDisruptions(deps, req.ctx)); }));
+  v1.get('/disruptions/:id/summary', authed(async (req, res) => { res.json(await disruptionReport(deps, req.ctx, req.params.id)); }));
+  v1.post('/disruptions/:id/status-changes', authed(async (req, res) => { res.json(await liftDisruption(deps, req.ctx, req.params.id, req.body ?? {})); }));
+  v1.post('/disruptions/:id/affected-applications/:appId/acknowledgements', authed(async (req, res) => {
+    res.json(await acknowledgeNotice(deps, req.ctx, req.params.id, req.params.appId));
+  }));
+  v1.post('/disruptions/:id/affected-applications/:appId/resumptions', authed(async (req, res) => {
+    res.json(await resumeCase(deps, req.ctx, req.params.id, req.params.appId, req.body ?? {}));
   }));
   v1.get('/disruptions/:id', authed(async (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json(await getDisruption(deps, req.ctx, req.params.id)); }));
   v1.post('/disruptions/:id/affected-applications/:appId/options', authed(async (req, res) => {

@@ -7,6 +7,7 @@ import {
 import { assertApplicationTransition } from '../domain/states';
 import type { Ctx, NominationStatus, WorkflowState } from '../domain/types';
 import { appendAudit, appendOutbox, withTx } from '../infrastructure/db/unit-of-work';
+import { documentGapsFor } from './documents';
 import { requireRole } from './authz';
 import type { Deps } from './deps';
 
@@ -134,15 +135,16 @@ export async function registerDisruption(deps: Deps, ctx: Ctx, input: RegisterIn
       const nominationStatus = nominationOf.get(a.application_id) ?? null;
       const stage = stageOf(a.workflow_state as WorkflowState, nominationStatus as NominationStatus | null);
       if (!stage) continue;                                   // closed applications are not affected
+      // Student-facing notice: the public message only, never internal notes or risk assessments (CR-04-BR-07).
+      // One outbox event per student, so delivery is traceable per student (CR-04-BR-06).
+      const noticeId = await appendOutbox(c, 'DisruptionNotice', { to: a.student_subject, template: 'disruption-notice', disruptionId,
+        applicationId: a.application_id, message: input.studentMessage!.trim(), options: allowedOptions(stage) });
       await c.query(
-        `INSERT INTO affected_application(disruption_id,application_id,stage_at_impact,affected_at) VALUES ($1,$2,$3,$4)`,
-        [disruptionId, a.application_id, stage, now(deps)]);
+        `INSERT INTO affected_application(disruption_id,application_id,stage_at_impact,affected_at,notice_event_id) VALUES ($1,$2,$3,$4,$5)`,
+        [disruptionId, a.application_id, stage, now(deps), noticeId]);
       await appendAudit(c, { applicationId: a.application_id, targetType: 'disruption', targetId: disruptionId, actor: ctx.actor.subject,
         action: 'disruption.application_affected', beforeAfter: { stage, workflowState: a.workflow_state, nomination: nominationStatus },
         correlationId: ctx.correlationId });
-      // Student-facing notice: the public message only, never internal notes or risk assessments (CR-04-BR-07).
-      await appendOutbox(c, 'DisruptionNotice', { to: a.student_subject, template: 'disruption-notice', disruptionId,
-        applicationId: a.application_id, message: input.studentMessage!.trim(), options: allowedOptions(stage) });
       byStage[stage] = (byStage[stage] ?? 0) + 1;
     }
     await appendAudit(c, { targetType: 'disruption', targetId: disruptionId, actor: ctx.actor.subject, action: 'disruption.registered',
@@ -160,10 +162,15 @@ async function disruptionSummary(db: Db, disruptionId: string) {
     `SELECT a.application_id AS "applicationId", ap.student_subject AS "studentSubject", ap.opportunity_id AS "opportunityId",
             a.stage_at_impact AS "stageAtImpact", a.handling_status AS "handlingStatus", a.student_option AS "studentOption",
             a.option_note AS "optionNote", a.option_recorded_at AS "optionRecordedAt", a.resolved_at AS "resolvedAt",
+            json_build_object('state', ev.state, 'attempts', ev.attempt_count, 'deliveredAt', ev.delivered_at,
+              'lastError', ev.last_error, 'acknowledgedAt', a.acknowledged_at) AS "notice",
+            CASE WHEN a.reviewed_at IS NULL THEN NULL ELSE json_build_object('reviewedBy', a.reviewed_by, 'reviewedAt', a.reviewed_at,
+              'note', a.review_note, 'checks', a.review_checks) END AS "review",
             CASE WHEN alt.application_id IS NULL THEN NULL ELSE json_build_object(
               'applicationId', alt.application_id, 'opportunityId', alt.opportunity_id,
               'workflowState', alt.workflow_state, 'priorityReview', alt.priority_review) END AS "alternative"
        FROM affected_application a JOIN application ap ON ap.application_id=a.application_id
+       LEFT JOIN outbox_event ev ON ev.event_id=a.notice_event_id
        LEFT JOIN LATERAL (SELECT * FROM application x WHERE x.alternative_of_application_id=a.application_id
                            AND x.origin_disruption_id=a.disruption_id ORDER BY x.created_at DESC LIMIT 1) alt ON true
       WHERE a.disruption_id=$1 ORDER BY a.application_id`, [disruptionId])).rows;
@@ -189,7 +196,8 @@ export async function getDisruption(deps: Deps, ctx: Ctx, disruptionId: string) 
 /** What the student may see about the case that pauses this application (no internal notes). */
 export async function studentDisruptionView(db: Db, applicationId: string, workflowState: WorkflowState, nomination: NominationStatus | null) {
   const r = (await db.query(
-    `SELECT a.disruption_id, a.stage_at_impact, a.handling_status, a.student_option, d.disruption_type, d.student_message, d.expected_review_date::text AS review
+    `SELECT a.disruption_id, a.stage_at_impact, a.handling_status, a.student_option, a.acknowledged_at, d.status AS disruption_status,
+            d.disruption_type, d.student_message, d.expected_review_date::text AS review
        FROM affected_application a JOIN disruption d ON d.disruption_id=a.disruption_id
       WHERE a.application_id=$1 AND a.handling_status = ANY($2) ORDER BY a.affected_at LIMIT 1`,
     [applicationId, PAUSED_HANDLING])).rows[0];
@@ -197,7 +205,9 @@ export async function studentDisruptionView(db: Db, applicationId: string, workf
   const stage = stageOf(workflowState, nomination) ?? (r.stage_at_impact as DisruptionStage);
   return {
     disruptionId: r.disruption_id, disruptionType: r.disruption_type, message: r.student_message, expectedReviewDate: r.review,
-    caseStatus: r.handling_status, stage, chosenOption: r.student_option, allowedOptions: allowedOptions(stage),
+    caseStatus: r.handling_status, stage, chosenOption: r.student_option,
+    allowedOptions: r.handling_status === 'REVIEW_REQUIRED' ? [] : allowedOptions(stage),
+    disruptionStatus: r.disruption_status, acknowledgedAt: r.acknowledged_at,
   };
 }
 
@@ -360,4 +370,162 @@ export async function createAlternative(
   });
   return { applicationId: alternativeId, workflowState: 'DRAFT', alternativeOf: originalId, disruptionId: input.disruptionId, priorityReview: true,
     nextStep: 'Submit the alternative: it is validated again against the new opportunity (eligibility, review, documents and quota)' };
+}
+
+async function requireManager(ctx: Ctx) {
+  requireRole(ctx.actor, 'coordinator');
+  if (!ctx.actor.permissions.includes('disruption.manage')) throw E.forbidden('Requires permission disruption.manage');
+}
+
+/** CR-04-BR-06: the student confirms reading the notice. Sending a message never counts as an acknowledgement. */
+export async function acknowledgeNotice(deps: Deps, ctx: Ctx, disruptionId: string, applicationId: string) {
+  requireRole(ctx.actor, 'student');
+  return withTx(deps.pool, async (c) => {
+    const app = (await c.query('SELECT student_subject FROM application WHERE application_id=$1 FOR UPDATE', [applicationId])).rows[0];
+    if (!app || app.student_subject !== ctx.actor.subject) throw E.notFound();
+    const kase = (await c.query('SELECT acknowledged_at FROM affected_application WHERE disruption_id=$1 AND application_id=$2 FOR UPDATE',
+      [disruptionId, applicationId])).rows[0];
+    if (!kase) throw E.notFound();
+    if (!kase.acknowledged_at) {                                   // idempotent: the first acknowledgement is the one kept
+      await c.query('UPDATE affected_application SET acknowledged_at=$3 WHERE disruption_id=$1 AND application_id=$2', [disruptionId, applicationId, now(deps)]);
+      await appendAudit(c, { applicationId, targetType: 'disruption', targetId: disruptionId, actor: ctx.actor.subject,
+        action: 'disruption.notice_acknowledged', correlationId: ctx.correlationId });
+    }
+    const r = (await c.query('SELECT acknowledged_at FROM affected_application WHERE disruption_id=$1 AND application_id=$2', [disruptionId, applicationId])).rows[0];
+    return { disruptionId, applicationId, acknowledgedAt: r.acknowledged_at };
+  });
+}
+
+/**
+ * CR-04-BR-08 / BR-09: lifting a suspension re-opens the opportunity for NEW actions, but no affected application
+ * resumes by itself: every open case goes to REVIEW_REQUIRED and stays paused until a coordinator reviews it.
+ */
+export async function liftDisruption(deps: Deps, ctx: Ctx, disruptionId: string, input: { status?: string; reason?: string }) {
+  await requireManager(ctx);
+  if (input.status !== 'LIFTED') throw E.validation('status must be LIFTED');
+  if (!input.reason?.trim()) throw E.validation('reason is mandatory');
+  await withTx(deps.pool, async (c) => {
+    const d = (await c.query('SELECT * FROM disruption WHERE disruption_id=$1 FOR UPDATE', [disruptionId])).rows[0];
+    if (!d) throw E.notFound();
+    if (d.status !== 'ACTIVE') throw E.invalidState(`The disruption is already ${d.status}`);
+    await c.query(`UPDATE disruption SET status='LIFTED' WHERE disruption_id=$1`, [disruptionId]);
+    await c.query(
+      `INSERT INTO disruption_status_change(disruption_id,from_status,to_status,effective_at,changed_by,reason,changed_at)
+       VALUES ($1,'ACTIVE','LIFTED',$2,$3,$4,$2)`, [disruptionId, now(deps), ctx.actor.subject, input.reason!.trim()]);
+    const cases = (await c.query(
+      `UPDATE affected_application SET handling_status='REVIEW_REQUIRED'
+        WHERE disruption_id=$1 AND handling_status <> 'RESOLVED' RETURNING application_id`, [disruptionId])).rows;
+    for (const k of cases) {
+      const app = (await c.query('SELECT student_subject FROM application WHERE application_id=$1', [k.application_id])).rows[0];
+      await appendOutbox(c, 'DisruptionLifted', { to: app.student_subject, template: 'disruption-lifted', disruptionId, applicationId: k.application_id,
+        message: 'The suspension was lifted. The Mobility Office will review your application before it continues.' });
+    }
+    await appendAudit(c, { targetType: 'disruption', targetId: disruptionId, actor: ctx.actor.subject, action: 'disruption.lifted',
+      beforeAfter: { from: 'ACTIVE', to: 'LIFTED', casesToReview: cases.length }, reason: input.reason!.trim(), correlationId: ctx.correlationId });
+  });
+  return disruptionSummary(deps.pool, disruptionId);
+}
+
+/**
+ * CR-04-BR-08: after the suspension is lifted, a coordinator resumes each case only after checking the student's
+ * intention, the dates, the validity of documents, the partner's confirmation and the place. Intention and partner
+ * confirmation are recorded by the coordinator (simulated partner); dates, documents and place are checked here.
+ */
+export async function resumeCase(
+  deps: Deps, ctx: Ctx, disruptionId: string, applicationId: string,
+  input: { studentIntentConfirmed?: boolean; partnerConfirmed?: boolean; note?: string },
+) {
+  await requireManager(ctx);
+  if (input.studentIntentConfirmed !== true || input.partnerConfirmed !== true) {
+    throw E.validation('studentIntentConfirmed and partnerConfirmed must both be true (record them before resuming)');
+  }
+  return withTx(deps.pool, async (c) => {
+    const app = (await c.query('SELECT * FROM application WHERE application_id=$1 FOR UPDATE', [applicationId])).rows[0];
+    if (!app) throw E.notFound();
+    const kase = (await c.query('SELECT * FROM affected_application WHERE disruption_id=$1 AND application_id=$2 FOR UPDATE',
+      [disruptionId, applicationId])).rows[0];
+    if (!kase) throw E.notFound();
+    if (kase.handling_status === 'RESOLVED') throw E.invalidState('This case is already resolved');
+    if (kase.handling_status !== 'REVIEW_REQUIRED') throw E.invalidState('Lift the disruption before resuming its cases');
+
+    const today = now(deps).slice(0, 10);
+    const problems: string[] = [];
+    // documents: an accepted document that expired while waiting blocks the resumption
+    const docs = await documentGapsFor(c, app, today);
+    const expired = docs.gaps.filter((g) => g.reason === 'EXPIRED').map((g) => g.documentType);
+    if (expired.length) problems.push(`expired documents: ${expired.join(', ')}`);
+    // dates: a draft can only continue while its application period is open
+    if (app.workflow_state === 'DRAFT') {
+      const open = await c.query(`SELECT 1 FROM application_period WHERE opportunity_id=$1 AND opens_on <= $2 AND closes_on >= $2`, [app.opportunity_id, today]);
+      if (!open.rowCount) problems.push('the application period is closed');
+    }
+    // place: an active nomination keeps its place; check the opportunity is not over its quota
+    const nom = (await c.query(`SELECT * FROM nomination WHERE application_id=$1 ORDER BY created_at DESC LIMIT 1`, [applicationId])).rows[0];
+    const activeNomination = nom && ['AWAITING_HOST_DECISION', 'ADMITTED', 'ACCEPTED'].includes(nom.status);
+    if (activeNomination) {
+      const q = (await c.query(
+        `SELECT v.places, (SELECT count(*)::int FROM nomination n WHERE n.opportunity_id=o.opportunity_id
+                              AND n.status IN ('AWAITING_HOST_DECISION','ADMITTED','ACCEPTED')) AS used
+           FROM opportunity o JOIN requirement_version v ON v.opportunity_id=o.opportunity_id AND v.version_no=o.current_version_no
+          WHERE o.opportunity_id=$1`, [app.opportunity_id])).rows[0];
+      if (q.used > q.places) problems.push(`the opportunity is over its quota (${q.used}/${q.places})`);
+    }
+    if (problems.length) throw E.resumeBlocked(problems.join('; '));
+
+    // dates: an offer frozen while waiting gets its full acceptance window again
+    let offerExpiresAt: string | null = null;
+    if (nom?.status === 'ADMITTED') {
+      offerExpiresAt = new Date(deps.clock().getTime() + deps.config.offerWindowDays * 86_400_000).toISOString();
+      await c.query('UPDATE nomination SET offer_expires_at=$2 WHERE nomination_id=$1', [nom.nomination_id, offerExpiresAt]);
+    }
+    const checks = { studentIntentConfirmed: true, partnerConfirmed: true, documents: 'valid', dates: offerExpiresAt ? `offer window renewed until ${offerExpiresAt}` : 'ok',
+      place: activeNomination ? 'kept by its nomination' : 'checked again at nomination' };
+    await c.query(
+      `UPDATE affected_application SET handling_status='RESOLVED', resolved_at=$3, reviewed_by=$4, reviewed_at=$3, review_note=$5, review_checks=$6
+        WHERE disruption_id=$1 AND application_id=$2`,
+      [disruptionId, applicationId, now(deps), ctx.actor.subject, input.note?.trim() || null, JSON.stringify(checks)]);
+    await appendAudit(c, { applicationId, targetType: 'disruption', targetId: disruptionId, actor: ctx.actor.subject,
+      action: 'disruption.case_resumed', beforeAfter: checks, reason: input.note?.trim() || null, correlationId: ctx.correlationId });
+    await appendOutbox(c, 'ApplicationResumed', { to: app.student_subject, template: 'application-resumed', applicationId, offerExpiresAt });
+    return { disruptionId, applicationId, caseStatus: 'RESOLVED', checks };
+  });
+}
+
+/** CR-04 "Seguimiento operativo": affected, pending decisions, alternatives, postponements, withdrawals, unresolved. */
+export async function disruptionReport(deps: Deps, ctx: Ctx, disruptionId: string) {
+  requireRole(ctx.actor, 'coordinator');
+  const d = (await deps.pool.query('SELECT disruption_id, status, disruption_type FROM disruption WHERE disruption_id=$1', [disruptionId])).rows[0];
+  if (!d) throw E.notFound();
+  const rows = (await deps.pool.query(
+    `SELECT a.stage_at_impact, a.handling_status, a.student_option, a.acknowledged_at, ev.state AS notice_state,
+            (SELECT x.workflow_state FROM application x WHERE x.alternative_of_application_id=a.application_id AND x.origin_disruption_id=a.disruption_id
+              ORDER BY x.created_at DESC LIMIT 1) AS alternative_state
+       FROM affected_application a LEFT JOIN outbox_event ev ON ev.event_id=a.notice_event_id WHERE a.disruption_id=$1`, [disruptionId])).rows;
+  const count = (f: (r: any) => boolean) => rows.filter(f).length;
+  const tally = (key: string) => rows.reduce((m: Record<string, number>, r) => { const k = r[key] ?? 'NONE'; m[k] = (m[k] ?? 0) + 1; return m; }, {});
+  return {
+    disruptionId, status: d.status, disruptionType: d.disruption_type,
+    affected: rows.length,
+    byStage: tally('stage_at_impact'),
+    byCaseStatus: tally('handling_status'),
+    pendingDecisions: count((r) => r.handling_status === 'ON_HOLD' && !r.student_option),
+    options: tally('student_option'),
+    alternatives: { requested: count((r) => r.alternative_state), inProgress: count((r) => r.alternative_state && !['WITHDRAWN', 'REJECTED'].includes(r.alternative_state)) },
+    postponements: count((r) => r.student_option === 'POSTPONE'),
+    withdrawals: count((r) => r.student_option === 'WITHDRAW'),
+    notices: { delivered: count((r) => r.notice_state === 'DELIVERED'), notDeliveredYet: count((r) => r.notice_state !== 'DELIVERED'),
+      failed: count((r) => r.notice_state === 'DEAD_LETTER'), acknowledged: count((r) => r.acknowledged_at) },
+    unresolved: count((r) => r.handling_status !== 'RESOLVED'),
+  };
+}
+
+/** All disruptions with their unresolved cases (coordinator). */
+export async function listDisruptions(deps: Deps, ctx: Ctx) {
+  requireRole(ctx.actor, 'coordinator');
+  return (await deps.pool.query(
+    `SELECT d.disruption_id AS "disruptionId", d.source_event_id AS "sourceEventId", d.disruption_type AS "disruptionType", d.status,
+            d.effective_at AS "effectiveAt", count(a.*)::int AS affected,
+            count(a.*) FILTER (WHERE a.handling_status <> 'RESOLVED')::int AS unresolved
+       FROM disruption d LEFT JOIN affected_application a ON a.disruption_id=d.disruption_id
+      GROUP BY d.disruption_id ORDER BY d.registered_at DESC`)).rows;
 }

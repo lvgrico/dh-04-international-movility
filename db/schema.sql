@@ -151,7 +151,9 @@ CREATE TABLE outbox_event (
   state           text NOT NULL DEFAULT 'PENDING' CHECK (state IN ('PENDING','DELIVERED','RETRY_WAIT','DEAD_LETTER')),
   attempt_count   int NOT NULL DEFAULT 0,
   next_attempt_at timestamptz NOT NULL DEFAULT now(),
-  created_at      timestamptz NOT NULL DEFAULT now()
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  delivered_at    timestamptz,                      -- E4: delivery result per recipient (CR-04-BR-06)
+  last_error      text
 );
 
 -- ---- Document versions (E2-ADR-008, BR-02, BR-07; closes E3 limitation L-3)
@@ -220,6 +222,12 @@ CREATE TABLE affected_application (
   option_recorded_at timestamptz,
   affected_at        timestamptz NOT NULL DEFAULT now(),
   resolved_at        timestamptz,
+  notice_event_id    bigint REFERENCES outbox_event(event_id),   -- CR-04-BR-06: the student's own notice
+  acknowledged_at    timestamptz,                                 -- the student confirmed reading it
+  reviewed_by        text,                                        -- CR-04-BR-08: review before resuming
+  reviewed_at        timestamptz,
+  review_note        text,
+  review_checks      jsonb,
   PRIMARY KEY (disruption_id, application_id)
 );
 ALTER TABLE application ADD CONSTRAINT application_origin_disruption_id_fkey

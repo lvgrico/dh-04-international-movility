@@ -113,7 +113,9 @@ export async function getStatus(deps: Deps, ctx: Ctx, applicationId: string) {
     alternatives,
     priorityReview: app.priority_review,
     nextAction: disruption
-      ? `On hold: ${disruption.message} Choose one of: ${disruption.allowedOptions.join(', ')}`
+      ? disruption.caseStatus === 'REVIEW_REQUIRED'
+        ? 'The suspension was lifted: the Mobility Office is reviewing your application before it continues'
+        : `On hold: ${disruption.message} Choose one of: ${disruption.allowedOptions.join(', ')}`
       : docs.gaps.length && ['DRAFT', 'SUBMITTED', 'IN_ACADEMIC_REVIEW', 'READY_FOR_NOMINATION'].includes(app.workflow_state)
       ? `${nextAction(app.workflow_state, elig?.outcome, nom?.status)}. Required documents pending: ${docs.gaps.map((g) => `${g.documentType} (${g.reason})`).join(', ')}`
       : nextAction(app.workflow_state, elig?.outcome, nom?.status),

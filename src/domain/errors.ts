@@ -33,6 +33,8 @@ export const E = {
     new AppError(409, 'APPLICATIONS_SUSPENDED', 'New applications are suspended for this opportunity', detail),
   applicationOnHold: (detail: string) =>
     new AppError(409, 'APPLICATION_ON_HOLD', 'The application is on hold because of a destination disruption', detail),
+  resumeBlocked: (detail: string) =>
+    new AppError(409, 'RESUME_BLOCKED', 'The case cannot resume until these conditions are met', detail),
   optionNotAllowed: (detail: string) =>
     new AppError(409, 'OPTION_NOT_ALLOWED', 'This option is not available at the current stage', detail),
   periodClosed: () => new AppError(409, 'PERIOD_CLOSED', 'No application period is open for this opportunity'),

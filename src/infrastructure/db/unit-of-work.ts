@@ -37,6 +37,7 @@ export async function appendAudit(c: PoolClient, a: AuditInput): Promise<void> {
 }
 
 /** Payloads carry no document contents and no raw academic values. */
-export async function appendOutbox(c: PoolClient, eventType: string, payload: Record<string, unknown>): Promise<void> {
-  await c.query('INSERT INTO outbox_event(event_type,payload) VALUES ($1,$2)', [eventType, JSON.stringify(payload)]);
+export async function appendOutbox(c: PoolClient, eventType: string, payload: Record<string, unknown>): Promise<number> {
+  const r = await c.query('INSERT INTO outbox_event(event_type,payload) VALUES ($1,$2) RETURNING event_id', [eventType, JSON.stringify(payload)]);
+  return Number(r.rows[0].event_id);
 }
