@@ -31,6 +31,7 @@ npm run db:upgrade               # instead: upgrade an Evaluation 3 database in 
 npm start                        # API on http://localhost:3000 (ENABLE_SIMULATORS=true exposes /sim/*)
 npm run worker                   # optional separate worker; it shares the simulator switches with the API
 npm run demo                     # second terminal: scripted walkthrough of the Evaluation 3 flow
+npm run demo:cr04                # second terminal, after a new db:reset: walkthrough of change request CR-04
 npm run typecheck
 npm test                         # QUOTA_TRIALS=100 ACCEPT_TRIALS=50 npm test for the evidence run
 RESPONSABLE="Your Name" SIS_TRIALS=20 npm run measure:sis   # QS-03 evidence -> evidence/sis-recovery.md (resets the DB)

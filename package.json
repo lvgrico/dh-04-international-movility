@@ -12,6 +12,7 @@
     "start": "tsx src/main.ts",
     "worker": "tsx src/worker.ts",
     "demo": "tsx scripts/demo.ts",
+    "demo:cr04": "tsx scripts/demo-cr04.ts",
     "measure:sis": "tsx scripts/measure-sis-recovery.ts",
     "test": "node --import tsx --test --test-concurrency=1 tests/*.test.ts",
     "typecheck": "tsc --noEmit"
