@@ -94,6 +94,9 @@ export async function getStatus(deps: Deps, ctx: Ctx, applicationId: string) {
   const acc = nom ? (await deps.pool.query('SELECT status, accepted_at FROM mobility_acceptance WHERE nomination_id=$1', [nom.nomination_id])).rows[0] ?? null : null;
   const docs = await documentGapsFor(deps.pool, app, deps.clock().toISOString().slice(0, 10));
   const disruption = await studentDisruptionView(deps.pool, applicationId, app.workflow_state, (nom?.status ?? null) as NominationStatus | null);
+  const alternatives = (await deps.pool.query(
+    `SELECT application_id AS "applicationId", opportunity_id AS "opportunityId", workflow_state AS "workflowState"
+       FROM application WHERE alternative_of_application_id=$1 ORDER BY created_at`, [applicationId])).rows;
 
   return {
     applicationId,
@@ -106,6 +109,9 @@ export async function getStatus(deps: Deps, ctx: Ctx, applicationId: string) {
     acceptance: acc && { status: acc.status, label: 'Accepted by you', acceptedAt: acc.accepted_at },
     documents: { required: docs.required, gaps: docs.gaps },
     disruption,
+    alternativeOf: app.alternative_of_application_id && { applicationId: app.alternative_of_application_id, disruptionId: app.origin_disruption_id },
+    alternatives,
+    priorityReview: app.priority_review,
     nextAction: disruption
       ? `On hold: ${disruption.message} Choose one of: ${disruption.allowedOptions.join(', ')}`
       : docs.gaps.length && ['DRAFT', 'SUBMITTED', 'IN_ACADEMIC_REVIEW', 'READY_FOR_NOMINATION'].includes(app.workflow_state)

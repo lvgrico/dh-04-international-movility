@@ -159,8 +159,13 @@ async function disruptionSummary(db: Db, disruptionId: string) {
   const affected = (await db.query(
     `SELECT a.application_id AS "applicationId", ap.student_subject AS "studentSubject", ap.opportunity_id AS "opportunityId",
             a.stage_at_impact AS "stageAtImpact", a.handling_status AS "handlingStatus", a.student_option AS "studentOption",
-            a.option_note AS "optionNote", a.option_recorded_at AS "optionRecordedAt", a.resolved_at AS "resolvedAt"
+            a.option_note AS "optionNote", a.option_recorded_at AS "optionRecordedAt", a.resolved_at AS "resolvedAt",
+            CASE WHEN alt.application_id IS NULL THEN NULL ELSE json_build_object(
+              'applicationId', alt.application_id, 'opportunityId', alt.opportunity_id,
+              'workflowState', alt.workflow_state, 'priorityReview', alt.priority_review) END AS "alternative"
        FROM affected_application a JOIN application ap ON ap.application_id=a.application_id
+       LEFT JOIN LATERAL (SELECT * FROM application x WHERE x.alternative_of_application_id=a.application_id
+                           AND x.origin_disruption_id=a.disruption_id ORDER BY x.created_at DESC LIMIT 1) alt ON true
       WHERE a.disruption_id=$1 ORDER BY a.application_id`, [disruptionId])).rows;
   const changes = (await db.query(
     `SELECT from_status AS "from", to_status AS "to", effective_at AS "effectiveAt", changed_by AS "changedBy", reason, changed_at AS "changedAt"
@@ -206,11 +211,15 @@ async function resolveCases(c: PoolClient, deps: Deps, applicationId: string, op
     [applicationId, now(deps), option, option ? actor : null]);
 }
 
+export type WithdrawalCode = 'STUDENT_WITHDREW' | 'REPLACED_BY_ALTERNATIVE';
+
 /** Withdrawal inside an existing transaction; the caller already holds the application row lock. */
-async function withdrawLocked(c: PoolClient, deps: Deps, ctx: Ctx, app: any, reason: string, option: StudentOption | null) {
+export async function withdrawLocked(
+  c: PoolClient, deps: Deps, ctx: Ctx, app: any, reason: string, option: StudentOption | null, code: WithdrawalCode = 'STUDENT_WITHDREW',
+) {
   assertApplicationTransition(app.workflow_state, 'WITHDRAWN');
-  await c.query(`UPDATE application SET workflow_state='WITHDRAWN', withdrawn_reason='STUDENT_WITHDREW', row_version=row_version+1 WHERE application_id=$1`,
-    [app.application_id]);
+  await c.query(`UPDATE application SET workflow_state='WITHDRAWN', withdrawn_reason=$2, row_version=row_version+1 WHERE application_id=$1`,
+    [app.application_id, code]);
   await appendAudit(c, { applicationId: app.application_id, targetType: 'application', targetId: app.application_id, actor: ctx.actor.subject,
     action: 'application.withdrawn', beforeAfter: { from: app.workflow_state, to: 'WITHDRAWN' }, reason, correlationId: ctx.correlationId });
   const revoked = (await c.query(
@@ -218,11 +227,11 @@ async function withdrawLocked(c: PoolClient, deps: Deps, ctx: Ctx, app: any, rea
      RETURNING nomination_id`, [app.application_id])).rows;
   for (const r of revoked) {
     await appendAudit(c, { applicationId: app.application_id, targetType: 'nomination', targetId: r.nomination_id, actor: ctx.actor.subject,
-      action: 'nomination.revoked', beforeAfter: { to: 'REVOKED' }, reason: 'STUDENT_WITHDREW', correlationId: ctx.correlationId });
+      action: 'nomination.revoked', beforeAfter: { to: 'REVOKED' }, reason: code, correlationId: ctx.correlationId });
     const released = await c.query(`UPDATE mobility_acceptance SET status='RELEASED' WHERE nomination_id=$1 AND status='ACTIVE'`, [r.nomination_id]);
     if (released.rowCount) {
       await appendAudit(c, { applicationId: app.application_id, targetType: 'nomination', targetId: r.nomination_id, actor: ctx.actor.subject,
-        action: 'acceptance.released', reason: 'STUDENT_WITHDREW', correlationId: ctx.correlationId });
+        action: 'acceptance.released', reason: code, correlationId: ctx.correlationId });
     }
   }
   await resolveCases(c, deps, app.application_id, option, ctx.actor.subject);
@@ -292,4 +301,63 @@ export async function recordStudentOption(deps: Deps, ctx: Ctx, disruptionId: st
       correlationId: ctx.correlationId });
     return { disruptionId, applicationId, stage, option, caseStatus: handlingAfter(option) };
   });
+}
+
+/**
+ * CR-04-BR-04 / BR-05: the student asks for another opportunity. The alternative is a NEW application, linked to
+ * the original and to the disruption, created as a DRAFT with priority review. It then goes through the ordinary
+ * flow - submission (SIS eligibility against the NEW requirements), triage, academic approval, documents and the
+ * quota at nomination - so nothing is confirmed automatically and no place is reserved. The original is kept,
+ * unchanged and on hold, until the alternative's offer is accepted (see acceptOffer).
+ */
+export async function createAlternative(
+  deps: Deps, ctx: Ctx, originalId: string, input: { disruptionId?: string; opportunityId?: string; statement?: string },
+) {
+  requireRole(ctx.actor, 'student');
+  if (!input.disruptionId) throw E.validation('disruptionId is required');
+  if (!input.opportunityId) throw E.validation('opportunityId is required');
+  const alternativeId = `APP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+
+  await withTx(deps.pool, async (c) => {
+    const original = (await c.query('SELECT * FROM application WHERE application_id=$1 FOR UPDATE', [originalId])).rows[0];
+    if (!original || original.student_subject !== ctx.actor.subject) throw E.notFound();
+    const kase = (await c.query('SELECT * FROM affected_application WHERE disruption_id=$1 AND application_id=$2 FOR UPDATE',
+      [input.disruptionId, originalId])).rows[0];
+    if (!kase) throw E.notFound();
+    if (kase.handling_status === 'RESOLVED') throw E.invalidState('This disruption case is already resolved');
+    const nom = (await c.query('SELECT status FROM nomination WHERE application_id=$1 ORDER BY created_at DESC LIMIT 1', [originalId])).rows[0];
+    const stage = stageOf(original.workflow_state, nom?.status ?? null);
+    if (!stage || !allowedOptions(stage).includes('ALTERNATIVE')) throw E.optionNotAllowed(`ALTERNATIVE is not available (application ${original.workflow_state})`);
+
+    if (input.opportunityId === original.opportunity_id) throw E.validation('The alternative must be a different opportunity');
+    const target = (await c.query('SELECT * FROM opportunity WHERE opportunity_id=$1', [input.opportunityId])).rows[0];
+    if (!target) throw E.validation(`Unknown opportunity ${input.opportunityId}`);
+    const at = deps.clock().toISOString();
+    const blockedApps = await activeRestriction(c, target, 'applications', at);
+    if (blockedApps) throw E.applicationsSuspended(`The alternative is also affected: ${blockedApps.disruption_id} (${blockedApps.disruption_type})`);
+    const blockedNoms = await activeRestriction(c, target, 'nominations', at);
+    if (blockedNoms) throw E.opportunitySuspended(`The alternative is also affected: ${blockedNoms.disruption_id} (${blockedNoms.disruption_type})`);
+
+    const open = (await c.query(
+      `SELECT application_id FROM application WHERE alternative_of_application_id=$1 AND workflow_state NOT IN ('WITHDRAWN','REJECTED')`,
+      [originalId])).rows[0];
+    if (open) throw E.invalidState(`Alternative ${open.application_id} is already in progress for this application`);
+
+    await c.query(
+      `INSERT INTO application(application_id,opportunity_id,student_subject,statement,workflow_state,alternative_of_application_id,origin_disruption_id,priority_review)
+       VALUES ($1,$2,$3,$4,'DRAFT',$5,$6,true)`,
+      [alternativeId, input.opportunityId, ctx.actor.subject, input.statement ?? '', originalId, input.disruptionId]);
+    await appendAudit(c, { applicationId: alternativeId, targetType: 'application', targetId: alternativeId, actor: ctx.actor.subject,
+      action: 'application.alternative_created', beforeAfter: { to: 'DRAFT', alternativeOf: originalId, disruptionId: input.disruptionId, priorityReview: true },
+      correlationId: ctx.correlationId });
+    await c.query(
+      `UPDATE affected_application SET student_option='ALTERNATIVE', option_note=$3, option_recorded_by=$4, option_recorded_at=$5, handling_status='OPTION_RECORDED'
+        WHERE disruption_id=$1 AND application_id=$2`,
+      [input.disruptionId, originalId, `Alternative ${alternativeId} on ${input.opportunityId}`, ctx.actor.subject, at]);
+    await appendAudit(c, { applicationId: originalId, targetType: 'disruption', targetId: input.disruptionId!, actor: ctx.actor.subject,
+      action: 'disruption.alternative_requested', beforeAfter: { stage, alternative: alternativeId, opportunityId: input.opportunityId },
+      correlationId: ctx.correlationId });
+  });
+  return { applicationId: alternativeId, workflowState: 'DRAFT', alternativeOf: originalId, disruptionId: input.disruptionId, priorityReview: true,
+    nextStep: 'Submit the alternative: it is validated again against the new opportunity (eligibility, review, documents and quota)' };
 }

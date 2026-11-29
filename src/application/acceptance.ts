@@ -4,27 +4,39 @@ import type { Ctx } from '../domain/types';
 import { appendAudit, appendOutbox, withTx } from '../infrastructure/db/unit-of-work';
 import { requireRole } from './authz';
 import type { Deps } from './deps';
-import { activeHold, assertNotOnHold } from './disruptions';
+import { activeHold, assertNotOnHold, withdrawLocked } from './disruptions';
 
 /**
  * E2-ADR-011 / QS-08 / BR-16. The unique partial index on mobility_acceptance(student, term) is the guard.
  *
  * LOCK ORDER (E3-ADR-003, refined in Evaluation 4 by E4-ADR-002):
- *   1. insert the acceptance row FIRST (blocks/fails on the unique index),
- *   2. then lock ALL the student's application rows of the term, own one included, in id order,
- *   3. only then lock the nomination.
- * Locking the nomination before the insert creates a deadlock when two offers of the same student are accepted
- * at once (each cascade needs the other's nomination row). Taking the application rows in id order before the
- * nomination is what a disruption registration also does (opportunities -> applications), so an acceptance and a
- * suspension cannot deadlock, and the hold check below sees a suspension that committed first.
- * Acceptance never takes an opportunity row.
+ *   1. a transaction-level advisory lock per (student, term): acceptances of the same student and term run one
+ *      after the other (in Evaluation 3 the early insert of the acceptance row played this role),
+ *   2. ALL the student's application rows of the term, own one included, plus the original of an alternative,
+ *      in id order,
+ *   3. if this offer belongs to an ALTERNATIVE (CR-04-BR-04), the original is withdrawn and its acceptance released
+ *      here, so the one-acceptance-per-term index lets the new acceptance in,
+ *   4. insert the acceptance row (the unique index is still the guard),
+ *   5. only then the nomination.
+ * Locking a nomination before the application rows creates a deadlock when two offers of the same student are
+ * accepted at once (E3 finding F-1). Taking application rows in id order before nominations is also what a
+ * disruption registration does (opportunities -> applications), so an acceptance and a suspension cannot deadlock,
+ * and the hold check below sees a suspension that committed first. Acceptance never takes an opportunity row.
  */
 export async function acceptOffer(deps: Deps, ctx: Ctx, nominationId: string) {
   requireRole(ctx.actor, 'student');
 
   const result = await withTx(deps.pool, async (c) => {
+    const key = (await c.query(
+      `SELECT a.student_subject, o.term FROM nomination n JOIN application a ON a.application_id=n.application_id
+         JOIN opportunity o ON o.opportunity_id=n.opportunity_id WHERE n.nomination_id=$1`, [nominationId])).rows[0];
+    if (!key || key.student_subject !== ctx.actor.subject) throw E.notFound();
+    // 1. one acceptance at a time per student and term; everything below is read after this lock is granted
+    await c.query(`SELECT pg_advisory_xact_lock(hashtextextended('acceptance:' || $1 || ':' || $2, 0))`, [key.student_subject, key.term]);
+
     const head = (await c.query(
-      `SELECT n.nomination_id, n.status, n.offer_expires_at, n.application_id, a.student_subject, o.term
+      `SELECT n.nomination_id, n.status, n.offer_expires_at, n.application_id, a.student_subject, o.term,
+              a.alternative_of_application_id
          FROM nomination n JOIN application a ON a.application_id=n.application_id
          JOIN opportunity o ON o.opportunity_id=n.opportunity_id
         WHERE n.nomination_id=$1`, [nominationId])).rows[0];
@@ -54,7 +66,25 @@ export async function acceptOffer(deps: Deps, ctx: Ctx, nominationId: string) {
       return { expired: true as const };
     }
 
-    // 1. the guard
+    // 2. lock the student's applications of the term (own one included) and the original of an alternative, in id order
+    const originalId: string | null = head.alternative_of_application_id;
+    const locked = (await c.query(
+      `SELECT a.* FROM application a JOIN opportunity o ON o.opportunity_id=a.opportunity_id
+        WHERE a.application_id=$3 OR a.application_id=$5
+           OR (a.student_subject=$1 AND o.term=$2 AND a.workflow_state = ANY($4))
+        ORDER BY a.application_id FOR UPDATE OF a`,
+      [head.student_subject, head.term, head.application_id, WITHDRAWABLE_APPLICATION_STATES, originalId])).rows;
+    await assertNotOnHold(c, head.application_id);
+
+    // 3. accepting an alternative replaces the original: withdrawn (history kept), nomination revoked, acceptance released
+    let replaced: string | null = null;
+    const original = originalId ? locked.find((a) => a.application_id === originalId) : undefined;
+    if (original && !['WITHDRAWN', 'REJECTED', 'RETURNED_FOR_REAPPLICATION'].includes(original.workflow_state)) {
+      await withdrawLocked(c, deps, ctx, original, `Replaced by alternative ${head.application_id}`, null, 'REPLACED_BY_ALTERNATIVE');
+      replaced = original.application_id;
+    }
+
+    // 4. the guard
     const acceptanceId = `ACC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     try {
       await c.query(
@@ -65,20 +95,13 @@ export async function acceptOffer(deps: Deps, ctx: Ctx, nominationId: string) {
       throw e;
     }
 
-    // 2. lock the student's applications of the term (own one included) in id order, then re-check the hold
-    const locked = (await c.query(
-      `SELECT a.application_id, a.workflow_state FROM application a JOIN opportunity o ON o.opportunity_id=a.opportunity_id
-        WHERE a.student_subject=$1 AND o.term=$2 AND (a.application_id=$3 OR a.workflow_state = ANY($4))
-        ORDER BY a.application_id FOR UPDATE OF a`,
-      [head.student_subject, head.term, head.application_id, WITHDRAWABLE_APPLICATION_STATES])).rows;
-    await assertNotOnHold(c, head.application_id);
-
-    // 3. now lock and re-check the nomination
+    // 5. now lock and re-check the nomination
     const nom = (await c.query('SELECT status FROM nomination WHERE nomination_id=$1 FOR UPDATE', [nominationId])).rows[0];
     if (nom.status !== 'ADMITTED') throw E.invalidState(`Offer is no longer open (current: ${nom.status})`);
 
-    // 4. cascade: withdraw the student's other active applications of the same term, release their places
-    const others = locked.filter((a) => a.application_id !== head.application_id);
+    // 6. cascade: withdraw the student's other active applications of the same term, release their places
+    const others = locked.filter((a) => a.application_id !== head.application_id && a.application_id !== replaced
+      && (WITHDRAWABLE_APPLICATION_STATES as readonly string[]).includes(a.workflow_state));
 
     const withdrawn: string[] = [];
     for (const o of others) {
@@ -97,11 +120,12 @@ export async function acceptOffer(deps: Deps, ctx: Ctx, nominationId: string) {
 
     await c.query(`UPDATE nomination SET status='ACCEPTED' WHERE nomination_id=$1`, [nominationId]);
     await appendAudit(c, { applicationId: head.application_id, targetType: 'nomination', targetId: nominationId, actor: ctx.actor.subject,
-      action: 'offer.accepted', beforeAfter: { from: 'ADMITTED', to: 'ACCEPTED', term: head.term, withdrawnApplications: withdrawn }, correlationId: ctx.correlationId });
-    await appendOutbox(c, 'OfferAccepted', { to: head.student_subject, template: 'offer-accepted', nominationId, withdrawnApplications: withdrawn });
-    return { expired: false as const, acceptanceId, withdrawn };
+      action: 'offer.accepted', beforeAfter: { from: 'ADMITTED', to: 'ACCEPTED', term: head.term, withdrawnApplications: withdrawn, replacedApplication: replaced },
+      correlationId: ctx.correlationId });
+    await appendOutbox(c, 'OfferAccepted', { to: head.student_subject, template: 'offer-accepted', nominationId, withdrawnApplications: withdrawn, replacedApplication: replaced });
+    return { expired: false as const, acceptanceId, withdrawn, replaced };
   });
 
   if (result.expired) throw E.offerExpired();
-  return { nominationId, status: 'ACCEPTED', acceptanceId: result.acceptanceId, withdrawnApplications: result.withdrawn };
+  return { nominationId, status: 'ACCEPTED', acceptanceId: result.acceptanceId, withdrawnApplications: result.withdrawn, replacedApplication: result.replaced };
 }

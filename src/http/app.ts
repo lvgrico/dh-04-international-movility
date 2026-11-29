@@ -9,7 +9,7 @@ import type { Deps } from '../application/deps';
 import { retryPendingEligibility } from '../application/eligibility-service';
 import { nominate, recordHostDecision } from '../application/nominations';
 import { decideDocument, listDocuments, uploadDocument } from '../application/documents';
-import { declineOffer, getDisruption, recordStudentOption, registerDisruption, withdrawApplication } from '../application/disruptions';
+import { createAlternative, declineOffer, getDisruption, recordStudentOption, registerDisruption, withdrawApplication } from '../application/disruptions';
 import { listOpportunities, placesUtilisation, publishOpportunity } from '../application/opportunities';
 import { expireOffers } from '../application/offers';
 import { processOutbox } from '../application/outbox-worker';
@@ -71,6 +71,7 @@ export function createApp({ deps, simulators }: AppOptions) {
   v1.post('/applications/:id/documents/:docId/decisions', authed(async (req, res) => { res.json(await decideDocument(deps, req.ctx, req.params.id, req.params.docId, req.body ?? {})); }));
   v1.post('/nominations/:id/host-decisions', authed(async (req, res) => { res.status(201).json(await recordHostDecision(deps, req.ctx, req.params.id, req.body)); }));
   v1.post('/applications/:id/withdrawals', authed(async (req, res) => { res.json(await withdrawApplication(deps, req.ctx, req.params.id, req.body ?? {})); }));
+  v1.post('/applications/:id/alternatives', authed(async (req, res) => { res.status(201).json(await createAlternative(deps, req.ctx, req.params.id, req.body ?? {})); }));
   v1.post('/nominations/:id/declinations', authed(async (req, res) => { res.json(await declineOffer(deps, req.ctx, req.params.id)); }));
   v1.post('/disruptions', authed(async (req, res) => {
     const r = await registerDisruption(deps, req.ctx, req.body ?? {});

@@ -68,6 +68,10 @@ CREATE TABLE application (
   period_no          int,
   programme          text,                            -- routing attribute copied from SIS at validation time
   withdrawn_reason   text,
+  -- CR-04-BR-04: an alternative is a NEW application linked to the original; the original is never overwritten
+  alternative_of_application_id text REFERENCES application(application_id),
+  origin_disruption_id text,                          -- FK added after the disruption table
+  priority_review    boolean NOT NULL DEFAULT false,  -- CR-04 "Revisión prioritaria" of alternatives
   row_version        int NOT NULL DEFAULT 1,
   created_at         timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (opportunity_id, pinned_version_no) REFERENCES requirement_version(opportunity_id, version_no),
@@ -218,6 +222,9 @@ CREATE TABLE affected_application (
   resolved_at        timestamptz,
   PRIMARY KEY (disruption_id, application_id)
 );
+ALTER TABLE application ADD CONSTRAINT application_origin_disruption_id_fkey
+  FOREIGN KEY (origin_disruption_id) REFERENCES disruption(disruption_id);
+CREATE INDEX application_alternative_of_idx ON application(alternative_of_application_id) WHERE alternative_of_application_id IS NOT NULL;
 CREATE INDEX affected_application_app_idx ON affected_application(application_id) WHERE handling_status <> 'RESOLVED';
 
 -- ---- Simulator switches (SIMULATION ONLY; Evaluation 4, closes E3 limitation L-8)
